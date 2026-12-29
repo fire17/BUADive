@@ -42,7 +42,7 @@ Tested on Apple silicon, macOS 14.4. Follow [the compiler build instructions](ht
 ```sh
 mkdir -p target
 lovec test dive --timeout 180
-lovec build --release dive.main -o "$PWD/target/Dive"
+MACOSX_DEPLOYMENT_TARGET=14.4 lovec build --release --target macos-arm64 dive.main -o "$PWD/target/Dive"
 ./target/Dive --integration
 ./target/Dive --ui-check
 ./target/Dive --bench
@@ -53,7 +53,7 @@ Run `--integration` from the repository root so it can read the sample policies.
 
 ### Package a local app
 
-Set `LOVE_ROOT` to the matching Love compiler source checkout. After building, the following creates a locally signed app for this Mac.
+Keep the explicit deployment target above for macOS 14.4. This compiler otherwise sets the minimum OS to 15.0 and Finder can refuse the app even when the executable runs from Terminal. Set `LOVE_ROOT` to the matching Love compiler source checkout. After building, the following creates a locally signed app for this Mac.
 
 ```sh
 APP="$PWD/target/BUA Dive Love.app"

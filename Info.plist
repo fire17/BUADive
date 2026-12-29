@@ -8,7 +8,8 @@
 <key>CFBundleIdentifier</key><string>io.github.fire17.BUADiveLove</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>LSMinimumSystemVersion</key><string>14.4</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>RealTalk transcribes your speech only when you start Dictate.</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
