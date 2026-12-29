@@ -1,0 +1,15 @@
+Package {
+    name: "link"
+    entry: "link.main"
+    src: "."
+    deps: [Dep { name:"objc", allow_ffi:true }]
+    caps: [.Clock,.Fs,.Stdio,.Env,.Net]
+    ffi: Ffi {
+        symbols: ["*","@indirect"]
+        macos: Link {
+            frameworks: ["Foundation","AVFoundation","ApplicationServices"]
+            ld_flags: ["-L/opt/homebrew/lib"]
+            libs: ["portaudio"]
+        }
+    }
+}

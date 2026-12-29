@@ -15,6 +15,7 @@ fn intent(text:str) -> str {
         "cancel" | "decline" | "no" | "cancel task" | "בטל" | "תבטל" | "לא" => "cancel",
         "pause" | "hold" | "השהה" | "הפסקה" => "pause",
         "resume" | "continue" | "המשך" | "תמשיך" => "resume",
+        "open accessibility" | "enable mac control" | "פתח נגישות" | "פתח הגדרות נגישות" => "access",
         "show activity" | "show the activity" | "show trace" | "show me what you are doing" | "open inspector" | "תראה לי מה קורה" | "הצג מעקב" | "הצג פעילות" | "פתח פעילות" | "פתח מעקב" => "inspect",
         "hide activity" | "close inspector" | "הסתר מעקב" | "סגור מעקב" => "hide",
         "start demo" | "run demo" | "start the demo" | "run the demo" | "demo" | "draw a house" | "build a house" | "draw a cottage" | "start sculta" | "צייר בית" | "תצייר בית" | "צייר לי בית" | "תצייר לי בית" | "הפעל דמו" | "תפעיל דמו" | "תריץ את הדמו" | "תריץ דמו" | "התחל דמו" | "התחל את הדמו" | "תתחיל את הדמו" | "תפעיל את הדמו" | "דמו" => "demo",
@@ -28,7 +29,9 @@ fn intent(text:str) -> str {
         "play music" | "play lo-fi" | "נגן מוזיקה" | "תנגן מוזיקה" => "music",
         "stop music" | "עצור מוזיקה" => "quiet",
         "switch to local" | "use local" | "עבור למקומי" => "provider1",
-        "switch to realtalk" | "switch to real talk" | "use realtalk" | "use real talk" | "עבור לרילטוק" => "provider0",
+        "switch to realtalk" | "switch to real talk" | "use realtalk" | "use real talk" | "עבור לרילטוק" => "provider8",
+        "use direct" | "use openai" | "use open ai" | "חיבור ישיר" | "עבור לחיבור ישיר" => "provider0",
+        "use mini" | "עבור למיני" => "mini",
         "undo switch" | "rollback" | "בטל החלפה" => "undo",
         "walkthrough" | "slow down" | "לאט" => "slow",
         "full speed" | "מהירות מלאה" => "fast",
@@ -45,10 +48,10 @@ fn shortcut(text:str) -> Option<Action> {
 }
 fn capture_display(mut s:Session) needs {Mac,UI,IO,std.sys.Fs,std.sys.Clock} fails {love.Error} {
     if active(s.job) || s.show.busy { s.notice="Cancel current work first";s.tick+=1;return }
-    if s.binding.provider!="RealTalk" { s.notice="Try “Use RealTalk” first";s.tick+=1;return }
+    if !live_provider(s.binding) { s.notice="Try “Use direct” first";s.tick+=1;return }
     close_worker(mut s.show.music)
     close_worker(mut s.planner)
-    s.show=Show {start:now(),since:now(),model:s.binding.model.clone(),busy:true}
+    s.show=Show {start:now(),since:now(),provider:s.binding.provider.clone(),model:s.binding.model.clone(),busy:true}
     s.run+=1
     s.job=Agenda {status:"Live",origin:s.show.model.clone()}
     s.tab=4
@@ -78,6 +81,7 @@ fn dispatch_input(mut sh:Shell,mut s:Session,mut draft:Binding,text:str,spoken:b
     }
     if id=="help" { s.notice="Try “Open Calculator” or “Start demo”";return }
     if id=="inspect" || id=="hide" { toggle_inspector(mut s,sh,id=="inspect");return }
+    if id=="access" {request_access(mut s);return}
     if id=="logs" { act(mut sh,mut s,mut draft,"logs")?; return }
     if id=="map" {
         let tool="${parent_dir(parent_dir(parent_dir(resource())))}/Agent Wayz Love/Open Agent Wayz.app"
@@ -125,17 +129,28 @@ fn dispatch_input(mut sh:Shell,mut s:Session,mut draft:Binding,text:str,spoken:b
         return
     }
     if s.show.busy { s.notice="Use “Cancel” to stop this project";return }
+    if s.binding.target=="Mac" && id=="task" {
+        if contact_reply(mut s,text.trim()) {return}
+        if s.job.status=="Contact" {cancel(mut s,"Replaced contact request")}
+        if chat_app(s.dest,text) && contact_phrase(text) is .Some(c) {
+            if active(s.job) {cancel(mut s,"New request")}
+            s.run+=1
+            contact_begin(mut s,c)
+            return
+        }
+    }
     if id=="chess" || id=="krillion" {
-        if active(s.job) || s.binding.provider!="RealTalk" || s.binding.model!=REALTIME {
-            s.notice="Finish the current task and select RealTalk";return
+        if active(s.job) || !live_provider(s.binding) {
+            s.notice="Finish the current task and select a realtime model";return
         }
         let folder=if s.rehearsal_folder.is_empty() { "${unpack(IO.home())}/Downloads/Dive-Game-${now()}" } else { s.rehearsal_folder.clone() }
         let created=try { std.sys.Fs.create_dir(folder)?;true } catch { _=>false }
         if !created { s.notice="Check Downloads access";return }
         close_worker(mut s.planner)
         s.run+=1
-        s.job=Agenda {origin:REALTIME,target:"Mac",status:"Game",goal:text.clone()}
+        s.job=Agenda {origin:s.binding.model.clone(),target:"Mac",status:"Game",goal:text.clone()}
         s.tab=1
+        s.game.binding=s.binding.clone()
         begin_bot(mut s.game,folder,id,s.dir)
         if !s.game.active { s.job.status="Stopped" }
         s.notice=if s.game.active { "Starting" } else { s.game.last.clone() }
@@ -154,6 +169,13 @@ fn dispatch_input(mut sh:Shell,mut s:Session,mut draft:Binding,text:str,spoken:b
         return
     }
     if id=="undo" || id=="fast" || id=="slow" { act(mut sh,mut s,mut draft,id)?;return }
+    if id=="mini" {
+        draft=Binding{provider:"OpenAI",model:"gpt-realtime-2.1-mini",target:s.binding.target.clone()}
+        replace_binding(mut s,draft)?
+        refresh_microphone(mut s)
+        UI.set(sh.model,ns(s.binding.model))
+        return
+    }
     if id.starts_with("provider") {
         draft=s.binding.clone()
         act(mut sh,mut s,mut draft,id)?
@@ -176,6 +198,19 @@ fn dispatch_input(mut sh:Shell,mut s:Session,mut draft:Binding,text:str,spoken:b
         report(mut s.xo,receipt)?
         log(mut s,3,"Direct · ${a.tool}",receipt,now()-start)
         return
+    }
+    if s.binding.target=="Mac" && !discover_target(text).is_empty() {
+        let start=now()
+        let result=discover_open(mut s.dest,text)
+        if !result.is_empty() {
+            close_worker(mut s.planner)
+            s.run+=1
+            s.job=Agenda{origin:"Local",target:"Mac",goal:"Open installed application",status:if result.starts_with("Blocked") {"Stopped"} else if s.dest.deadline!=0 {"Launching"} else {"Complete"}}
+            s.notice=if result.starts_with("Observed") {"${s.dest.name} is open"} else {result.clone()}
+            report(mut s.xo,result)?
+            log(mut s,3,"Direct · open_app",result,now()-start)
+            return
+        }
     }
     submit(mut s,text)?
 }

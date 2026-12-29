@@ -1,0 +1,13 @@
+namespace dive
+// Read-only probe. The caller gets counts, never a desktop dump or a list of names.
+fn access_check(name:str,query:str) needs {Desk,Mac,UI,IO,std.sys.Clock,std.sys.Stdio} fails {std.sys.IoError} {
+    if !Desk.trusted() {std.sys.Stdio.write_out("Accessibility permission required\n")?;return}
+    let .Some(app)=running(name) else {std.sys.Stdio.write_out("Target closed\n")?;return}
+    let dest=MacState{name:name.clone(),pid:Desk.pid(app)}
+    let start=now()
+    let result=ax_action(dest,if query.is_empty() {action("ui_map","")} else {action("ui_matches",query)})
+    if result.starts_with("[") {
+        let items=std.json.decode<Vec<std.json.Value>>(result) ?? []
+        std.sys.Stdio.write_out("Read-only · ${items.len()} results · ${pretty(now()-start)}\n")?
+    } else {std.sys.Stdio.write_out("$result\n")?}
+}

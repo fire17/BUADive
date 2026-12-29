@@ -19,6 +19,9 @@ extern service IO {
     @objc("initWithContentsOfFile:") fn loadImage(o:Obj,path:Obj) -> Option<Obj>
     @objc("setImageScaling:") fn scaling(o:Obj,kind:u64)
     @objc("setImage:") fn showImage(o:Obj,image:Obj)
+    @objc("mutableCopy") fn mutableEnv(o:Obj)->Obj
+    @objc("removeObjectForKey:") fn removeVar(o:Obj,k:Obj)
+    @objc("setEnvironment:") fn taskEnv(o:Obj,env:Obj)
     @objc_class("NSTask") fn tasks() -> Obj
     @objc_class("NSPipe") fn pipes() -> Obj
     @objc_class("NSFileHandle") fn handles() -> Obj
@@ -62,9 +65,16 @@ struct Child {
     directory: str = ""
     calls: u64 = 0
     frame: bool=false
+    direct:bool=false
 }
 
 fn locate(bin: str) -> str needs { Mac, IO } {
+    if bin=="DiveLink" {
+        for path in ["${resource()}/tools/DiveLink",setting("DIVE_LINK")] {
+            if path.starts_with("/") && IO.exists(IO.manager(IO.files()),ns(path)) {return path.clone()}
+        }
+        return ""
+    }
     if bin=="chromedriver" || bin=="stockfish" {
         let path=setting(if bin=="chromedriver" { "DIVE_DRIVER" } else { "DIVE_FISH" })
         let local="${resource()}/tools/$bin"
@@ -88,6 +98,11 @@ fn spawn(bin: str, args: Vec<str>, cwd: str) -> Option<Child> needs { Mac, UI, I
     let output = Mac.auto(UI.create(IO.pipes()))
     let list = Mac.auto(UI.create(IO.array()))
     for arg in args { IO.append(list,ns(arg)) }
+    if bin!="DiveLink" {
+        let env=Mac.auto(IO.mutableEnv(IO.env(IO.info(IO.sys()))))
+        IO.removeVar(env,ns("OPENAI_API_KEY"))
+        IO.taskEnv(task,env)
+    }
     IO.executable(task,ns(path))
     IO.args(task,list)
     IO.cwd(task,ns(cwd))
@@ -98,7 +113,7 @@ fn spawn(bin: str, args: Vec<str>, cwd: str) -> Option<Child> needs { Mac, UI, I
     .Some(Child { task,input: UI.hold(IO.writer(input)),output: UI.hold(IO.reader(output)),started: std.sys.Clock.now(),directory: cwd.clone() })
 }
 fn send(c: Child,s: str) -> bool needs { IO } {
-    if s.len > 8192 { return false }
+    if s.len > 15000 { return false }
     IO.write(IO.fd(c.input),s) == s.len.to_i64()
 }
 fn cleanup(c: Child) needs { IO, UI } {
@@ -130,9 +145,9 @@ fn prompt(target: str, goal: str, w: World) -> str {
     let tools = if target == "Studio" {
         "type_text, submit, toggle, increment, search, scroll, clear, draw (house or sun), done. Use toggle for Enable Turbo, increment for Increment Counter. Current Studio: ${std.json.encode(w)}"
     } else {
-        "open_app (${app_catalog()}), open_url (HTTPS), search, list_apps, list_files (Downloads only), inspect_ui, click (exact button title), type_text, key (return,tab), scroll (up,down), wait (milliseconds), done. Use open_app with the exact native app name. For WhatsApp or וואטסאפ use open_app with arg WhatsApp. Only an explicit WhatsApp Web request calls for open_url https://web.whatsapp.com/. Never substitute a browser or search for a native app. For a button task without labels, open the app, wait 500 ms then end this batch with inspect_ui to request an observation. Never guess button titles. When provided labels, continue without opening the app again"
+        "open_app (${app_catalog()}), open_url (HTTPS), search, list_apps, list_files (Downloads only), inspect_ui (button labels), ui_map (fields and controls), ui_search (literal in-app search query), ui_focus (exact field name), ui_select (exact result title), ui_press (exact safe button), click (exact button title), type_text, key (return,tab), scroll (up,down), wait (milliseconds), done. Use open_app with the exact native app name. For WhatsApp or וואטסאפ use open_app with arg WhatsApp. Only an explicit WhatsApp Web request calls for open_url https://web.whatsapp.com/. Never substitute a browser or search for a native app. For a button task without labels, open the app, wait 500 ms then end this batch with inspect_ui to request an observation. Use ui_map as the last action before operating unknown fields. Never guess button titles. For finding a contact or drafting a message return only contact_query with the exact name from the request, followed optionally by message_text with only the literal message in the original language. Never click Send or enter a key to send a message. When provided labels, continue without opening the app again"
     }
-    "You plan desktop actions. Never run tools. Return only JSON {\"steps\":[{\"tool\":\"open_app\",\"arg\":\"Calculator\"}]}. Each step requires tool and arg strings. Use empty arg for buttons. Allowed tools for $target: $tools. Do not invent verbs. Task: $goal"
+    "You plan desktop actions. Never run tools. Return one JSON object with an ordered steps array. Each step requires tool and arg strings. Use empty arg for buttons. Allowed tools for $target: $tools. Do not invent verbs. Task: $goal"
 }
 
 fn rpc(mut c: Child,phase: u64,method: str,params: str) -> bool needs { IO } {
@@ -200,7 +215,7 @@ fn provider_bin(provider: str) -> str {
 }
 
 fn ask(b: Binding, task: str, cwd: str) -> Option<Child> needs { IO, UI, Mac, std.sys.Clock, std.sys.Fs } {
-    if b.provider == "RealTalk" { return rt_start(b,cwd,task) }
+    if live_provider(b) { return rt_start(b,cwd,task) }
     let bin = provider_bin(b.provider)
     let args: Vec<str> = ["acp"]
     let body = ""
@@ -237,7 +252,7 @@ fn ask(b: Binding, task: str, cwd: str) -> Option<Child> needs { IO, UI, Mac, st
 
 fn poll_answer(mut c: Child,b: Binding) -> str needs { IO, std.sys.Clock } {
     if std.sys.Clock.now()-c.started > 60000000000 { return "Provider timeout" }
-    if b.provider == "RealTalk" { return rt_poll(mut c) }
+    if live_provider(b) { return rt_poll(mut c) }
     let live = IO.running(c.task)
     let more = collect(mut c)
     if c.buffer.len() > 524288 || c.answer.len > 32768 { return "Oversized reply" }

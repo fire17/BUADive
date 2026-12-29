@@ -91,21 +91,13 @@ fn krill_ask(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
     g.phase="krill thinking"
     g.wait=now()
     g.retries+=1
-    if g.brain.len()>0 {
-        let _=rt_poll(mut g.brain[0])
-        if g.brain[0].phase==14 && g.brain[0].calls<8 && rt_turn(mut g.brain[0],task) { return }
-        close_worker(mut g.brain)
-    }
-    let .Some(c)=rt_start(Binding {provider:"RealTalk",model:REALTIME},g.scratch,task) else {
-        game_end(mut g,"Cannot start RealTalk"); return
-    }
-    g.brain.push(move c)
+    game_ask(mut g,task)
 }
 fn krill_answer(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
     let answer=g.answers.remove(0) ?? ""
     if answer.is_empty() { game_end(mut g,"No verified answer");return }
     g.proposal=answer.clone()
-    game_line(mut g,"RealTalk · ${g.round}/7",answer)
+    game_line(mut g,"${g.binding.provider} · ${g.round}/7",answer)
     web_step(mut g,"url","","krill verify")
 }
 fn krill_scan(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
@@ -241,12 +233,12 @@ fn krill_tick(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
         krill_ask(mut g);return
     }
     if step=="krill thinking" {
-        let r=poll_answer(mut g.brain[0],Binding {provider:"RealTalk",model:REALTIME})
+        let r=poll_answer(mut g.brain[0],g.binding)
         if r.is_empty() && now()-g.wait<7500000 {return}
         if r=="ready" {g.answers=krill_choices(g.brain[0].answer)}
         if g.answers.len()==0 {
             game_line(mut g,"Retry",if r.is_empty() { "Model timeout" } else if r=="ready" { "Invalid proposal" } else {r.clone()})
-            if g.retries>=4 || now()-g.stamp>18000000 {game_end(mut g,"RealTalk did not propose an answer");return}
+            if g.retries>=4 || now()-g.stamp>18000000 {game_end(mut g,"${g.binding.provider} did not propose an answer");return}
             close_worker(mut g.brain)
             krill_ask(mut g);return
         }

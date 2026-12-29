@@ -2,6 +2,7 @@ namespace dive
 
 fn fresh_eye(age:u64) -> bool { age<24000000 }
 struct Show {
+    provider:str="OpenAI"
     folder:str="", step:u64=0, start:u64=0, since:u64=0, busy:bool=false, hold:bool=false
     image:str="", detail:str="", model:str="", brief:str="", door:str="teal", trees:u64=3
     worker:Vec<Child> = [], brain:Vec<Child> = [], music:Vec<Child> = []
@@ -80,17 +81,17 @@ fn ask_frame(mut s:Session,text:str,image:str,next:u64) needs {IO,UI,Mac,std.sys
         close_worker(mut s.show.brain)
         show_log(mut s,1,"New connection","Previous turn expired during local work")?
     }
-    let .Some(c)=eyes(s.dir,s.show.model,text,visual) else { end_show(mut s,"Stopped","Install RealTalk Vision 1.18")?;return }
+    let .Some(c)=eyes(s.dir,s.show.provider,s.show.model,text,visual) else { end_show(mut s,"Stopped","Check the vision adapter")?;return }
     s.show.brain.push(move c)
     s.show.issued=true
 }
 
 fn show_start(mut s:Session,folder:str) needs {IO,UI,Mac,std.sys.Clock,std.sys.Fs} fails {love.Error,std.sys.IoError} {
     if active(s.job) || s.show.busy { s.notice="Stop current work first";s.tick+=1;return }
-    if s.binding.provider!="RealTalk" { s.notice="Select RealTalk and apply";s.tick+=1;return }
+    if !live_provider(s.binding) { s.notice="Select a realtime model and apply";s.tick+=1;return }
     if !folder.is_empty() {
-        if external("sculta").is_empty() || locate("node").is_empty() || locate("pandoc").is_empty() || locate("rsvg-convert").is_empty() || external("rtvision").is_empty() {
-            s.notice="Check Sculta, Node, pandoc, rsvg and rtvision";s.tick+=1;return
+        if external("sculta").is_empty() || locate("node").is_empty() || locate("pandoc").is_empty() || locate("rsvg-convert").is_empty() || (s.binding.provider=="RealTalk" && external("rtvision").is_empty()) {
+            s.notice="Check Sculta, Node, pandoc, rsvg and the vision adapter";s.tick+=1;return
         }
         if exists(folder) { s.notice="Choose a new folder";s.tick+=1;return }
         let created=try { std.sys.Fs.create_dir(folder)?;true } catch { _=>false }
@@ -98,7 +99,7 @@ fn show_start(mut s:Session,folder:str) needs {IO,UI,Mac,std.sys.Clock,std.sys.F
     }
     close_worker(mut s.show.music)
     close_worker(mut s.planner)
-    s.show=Show {folder:folder.clone(),start:now(),since:now(),model:s.binding.model.clone(),busy:true}
+    s.show=Show {folder:folder.clone(),start:now(),since:now(),provider:s.binding.provider.clone(),model:s.binding.model.clone(),busy:true}
     s.run+=1
     s.job=Agenda {status:"Live",origin:s.show.model.clone()}
     s.tab=4
@@ -106,7 +107,7 @@ fn show_start(mut s:Session,folder:str) needs {IO,UI,Mac,std.sys.Clock,std.sys.F
         show_log(mut s,0,"Select a window","Choose one window. Esc cancels.")?
         program(mut s,"screencapture",["-i","-w","-o","-x","-t","png","${s.dir}/window-${s.run}.png"],20)?
     } else {
-        show_log(mut s,0,"Brief","RealTalk is choosing a palette and garden.")?
+        show_log(mut s,0,"Brief","The model is choosing a palette and garden.")?
         ask_frame(mut s,DESIGN,"",1)?
     }
 }
@@ -187,7 +188,7 @@ fn project_tick(mut s:Session) needs {IO,UI,Mac,std.sys.Clock,std.sys.Fs} fails 
         ask_frame(mut s,brief,image,i)?
         return
     }
-    let r=poll_answer(mut s.show.brain[0],Binding {provider:"RealTalk",model:s.show.model.clone()})
+    let r=poll_answer(mut s.show.brain[0],Binding {provider:s.show.provider.clone(),model:s.show.model.clone()})
     if !r.is_empty() && r!="ready" { end_show(mut s,"Stopped",r)?;return }
     if !s.show.issued && s.show.brain[0].phase==14 {
         s.show.brain[0].frame=i!=1
@@ -232,7 +233,7 @@ fn project_tick(mut s:Session) needs {IO,UI,Mac,std.sys.Clock,std.sys.Fs} fails 
         program(mut s,"rsvg-convert",["$f/Comparison.svg","-o","$f/Comparison.png"],7)?
     } else if i==8 && paragraphs(p) {
         article(f,p,"Comparison.png")?
-        show_log(mut s,1,"RealTalk · five paragraphs",p.steps[0].arg)?
+        show_log(mut s,1,"Model · five paragraphs",p.steps[0].arg)?
         program(mut s,"rsvg-convert",["-f","pdf","--dpi-x","145","--dpi-y","145","$f/Agents.svg","-o","$f/Agents.pdf"],9)?
     } else {
         end_show(mut s,"Rejected","Step $i · ${a.tool} · ${a.arg}")?
@@ -260,10 +261,10 @@ fn show_page(mut sh:Shell,v:Obj,s:Session) needs {IO,Mac,UI} {
             bold(v,x+12.0,291.0,120.0,names[i],16.0,if i==0 { WHITE } else { INK })
             txt(v,x+12.0,324.0,124.0,subs[i],12.0,if i==0 { DIM } else { SUB })
         }
-        txt(v,438.0,407.0,607.0,"RealTalk sees only generated artwork or the window you approve.",13.0,SUB)
+        txt(v,438.0,407.0,607.0,"The model sees only generated artwork or the window you approve.",13.0,SUB)
     }
     if m.step==21 && m.busy {
-        button(mut sh,v,414.0,473.0,206.0,29.0,"transmit","Send frame to RealTalk",TEAL,WHITE)
+        button(mut sh,v,414.0,473.0,206.0,29.0,"transmit","Send frame to model",TEAL,WHITE)
         button(mut sh,v,632.0,473.0,125.0,29.0,"stop","Discard",EDGE,INK)
     } else if m.busy {
         txt(v,420.0,479.0,642.0,"Pause holds the next step. Stop closes this run and leaves completed files.",13.0,SUB)

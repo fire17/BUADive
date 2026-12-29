@@ -68,7 +68,7 @@ fn act(mut sh: Shell,mut s: Session,mut draft: Binding,id: str) needs { Desk,IO,
         Alert.files(chooser,false)
         if Alert.modal(chooser)==1 && Alert.chosen(chooser) is .Some(url) {
             let path=unpack(Alert.path(url))
-            if confirm("Create a new house project?","RealTalk will review the new artwork. Sculta will render locally. This writes a new folder and plays a quiet original instrumental.","Start") {
+            if confirm("Create a new house project?","The selected model will review the new artwork. Sculta will render locally. This writes a new folder and plays a quiet original instrumental.","Start") {
                 let _=try { show_start(mut s,"$path/Dive-${now()}")?;true } catch { _=>{ s.notice="Cannot create the project folder";false } }
             }
         }
@@ -123,7 +123,7 @@ fn act(mut sh: Shell,mut s: Session,mut draft: Binding,id: str) needs { Desk,IO,
             s.job.due=now()
         } else { cancel(mut s,"Declined") }
     }
-    for i in 0..8u64 {
+    for i in 0..9u64 {
         if id=="provider$i" {
             draft.provider=PROVIDERS[i].clone()
             draft.model=MODELS[i].clone()
@@ -137,6 +137,7 @@ fn act(mut sh: Shell,mut s: Session,mut draft: Binding,id: str) needs { Desk,IO,
         let before=s.binding.provider.clone()
         replace_binding(mut s,draft)?
         let current=unpack(UI.get(sh.input))
+        refresh_microphone(mut s)
         if before!=s.binding.provider && (current==SAMPLE || current==ORIGINAL_TASK) {
             UI.set(sh.input,ns(if s.binding.provider=="Local" { SAMPLE } else { ORIGINAL_TASK }))
         }
@@ -145,6 +146,7 @@ fn act(mut sh: Shell,mut s: Session,mut draft: Binding,id: str) needs { Desk,IO,
         if s.previous is .Some(prior) {
             let b=prior.clone()
             replace_binding(mut s,b)?
+            refresh_microphone(mut s)
             draft=s.binding.clone()
             UI.set(sh.model,ns(draft.model))
         } else { s.notice="Nothing to roll back" }
@@ -346,7 +348,7 @@ fn app(dir: str, demo: bool, live: bool, tour: bool,showFolder:str) needs { IO,U
             std.sys.Stdio.write_out("Project ${s.job.status} · ${s.show.detail} · ${s.seq} events\n")?
             break
         }
-        let delay=if tour || s.game.active || (s.show.busy && !s.show.hold && s.show.step!=21) { 0.016 } else if s.speech.len()>0 || s.job.status=="Planning" { 0.012 }
+        let delay=if s.job.status=="Contact" {0.04} else if tour || s.game.active || (s.show.busy && !s.show.hold && s.show.step!=21) { 0.016 } else if s.speech.len()>0 || s.job.status=="Planning" { 0.012 }
             else if s.job.status=="Running" && !s.job.paused { 0.016 }
             else if s.planner.len()>0 { 0.120 } else { 3600.0 }
         if UI.event(sh.app,std.u64.MAX,UI.after(UI.dates(),delay),mode,true) is .Some(e) {

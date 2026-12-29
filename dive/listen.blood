@@ -1,7 +1,7 @@
 namespace dive
 
 // One keeper per explicit Start. Dictation and silent planning have separate
-// lifetimes. The microphone is managed by a dedicated RealTalk audio session.
+// lifetimes. The microphone is owned by the selected speech adapter.
 struct Listening {
     open: bool = false
     level: f64 = 0.0
@@ -21,6 +21,7 @@ fn listen_end(mut s:Session, reason:str) needs { IO, UI, std.sys.Clock } {
     while s.speech.len()>0 {
         let c=s.speech.pop() ?? break
         IO.close(c.input)
+        if c.direct && IO.running(c.task) {IO.stop(c.task)}
         UI.release(c.input)
         UI.release(c.output)
         UI.release(c.task)
@@ -44,6 +45,17 @@ fn listen_stop(mut s:Session) needs { IO, UI, std.sys.Clock } {
 const DIVE_MIC_SETTINGS:str="{\"values\":{\"caps_gate\":false,\"wake_word\":false}}"
 fn listen_open(mut s:Session, fixture:bool) needs { IO, Mac, UI, std.sys.Clock, std.sys.Fs } {
     if s.speech.len()>0 { return }
+    if s.binding.provider!="RealTalk" {
+        let mode=if fixture {"--fixture"} else {"--transcribe"}
+        let .Some(c)=spawn("DiveLink",[mode],s.dir) else {listen_end(mut s,"Missing DiveLink");return}
+        c.direct=true
+        if s.job.status=="Stopped" || s.job.status=="Rejected" {s.job=Agenda{status:"Ready"}}
+        s.speech.push(move c)
+        s.ears=Listening{deadline:now()+20000000}
+        s.words="Starting voice…"
+        log(mut s,0,"Voice","Opening OpenAI · HE and EN",0)
+        return
+    }
     let rt=locate("realtalk")
     if rt.is_empty() { listen_end(mut s,"Install RealTalk to start voice"); return }
     let dir=s.dir.clone()
@@ -101,7 +113,7 @@ fn listen_poll(mut s:Session) -> Vec<str> needs { IO, UI, std.sys.Clock } {
     let finals:Vec<str>=[]
     if s.speech.len()==0 { return finals }
     let _=collect(mut s.speech[0])
-    if s.speech[0].buffer.len()>131072 || !IO.running(s.speech[0].task) {
+    if s.speech[0].buffer.len()>131072 || (s.speech[0].buffer.len()==0 && !IO.running(s.speech[0].task)) {
         listen_end(mut s,"Voice disconnected. Click Start to retry.")
         return []
     }
@@ -111,8 +123,8 @@ fn listen_poll(mut s:Session) -> Vec<str> needs { IO, UI, std.sys.Clock } {
         let kind=string(row,"is")
         let mode=string(row,"mode")
         if kind=="ready" {
-            if member(row,"v").as_u64()!=.Some(1) || string(row,"version")!="1.18" {
-                listen_end(mut s,"RealTalk 1.18 required")
+            if member(row,"v").as_u64()!=.Some(1) || string(row,"version")!=(if s.speech[0].direct {"direct"} else {"1.18"}) {
+                listen_end(mut s,"Voice adapter version mismatch")
                 return []
             }
             if mode=="off" && s.speech[0].phase==0 {
@@ -140,7 +152,7 @@ fn listen_poll(mut s:Session) -> Vec<str> needs { IO, UI, std.sys.Clock } {
                 s.words="Reconnecting…"
                 s.tick+=1
             } else {
-                let why=if msg.contains("login") || msg.contains("sign in") { "Sign in to RealTalk, then click Start" }
+                let why=if s.speech[0].direct {string(row,"text")} else if msg.contains("login") || msg.contains("sign in") { "Sign in to RealTalk, then click Start" }
                     else if msg.contains("light") { "Unexpected dictation mode. Start again" }
                     else if msg.contains("limit") { "RealTalk plan limit reached" }
                     else { "RealTalk unavailable. Click Start to retry." }
@@ -157,7 +169,7 @@ fn listen_poll(mut s:Session) -> Vec<str> needs { IO, UI, std.sys.Clock } {
                 s.ears.deadline=0
                 s.ears.recovering=false
                 s.words="Listening · HE / EN"
-                if !was { log(mut s,0,"Listening","RealTalk · gpt-live-transcribe",0) }
+                if !was { log(mut s,0,"Listening",if s.speech[0].direct {"OpenAI · gpt-live-transcribe"} else {"RealTalk · gpt-live-transcribe"},0) }
             } else if reason=="light" || reason=="ear" {
                 s.ears.deadline=0
                 s.words=if reason=="light" { "Microphone paused" } else { "Mic in use by another app" }
@@ -189,6 +201,9 @@ fn listen_poll(mut s:Session) -> Vec<str> needs { IO, UI, std.sys.Clock } {
 // continuous session. This entry never dispatches a desktop command.
 fn listen_check(dir:str,pcm:str) needs { IO,UI,Mac,std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { love.Error,std.sys.IoError } {
 
+    listen_fixture(dir,pcm,2)?
+}
+fn listen_fixture(dir:str,pcm:str,expected:u64) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock,std.sys.Stdio} fails {love.Error,std.sys.IoError} {
     let s=begin(dir)?
     let started=now()
     listen_open(mut s,true)
@@ -209,10 +224,10 @@ fn listen_check(dir:str,pcm:str) needs { IO,UI,Mac,std.sys.Fs,std.sys.Clock,std.
             count+=1
             std.sys.Stdio.write_out("${pretty(now()-started)} · $count · ${s.ears.partials} partials · $text\n")?
         }
-        if count>=2 { break }
+        if count>=expected { break }
         std.sys.Clock.sleep(std.time.millis(12))
     }
-    if count<2 { std.sys.Stdio.write_out("Incomplete voice fixture · ${s.notice}\n")? }
+    if count<expected { std.sys.Stdio.write_out("Incomplete voice fixture · ${s.notice}\n")? }
     listen_stop(mut s)
     assert !listen_ready(s) && s.speech.len()==0 && s.ears.level==0.0
 }
@@ -226,9 +241,16 @@ fn safe_batch(phrases:Vec<str>) -> Vec<str> {
         let key=intent(phrase)
         if key=="stop" { return [phrase.clone()] }
         if key=="cancel" { cancel_phrase=phrase.clone() }
-        let permission=key=="approve" || key=="share" || key=="transmit"
+        let permission=key=="approve" || key=="share" || key=="transmit" || send_phrase(phrase)
         if !permission || phrases.len()==1 { out.push(phrase.clone()) }
     }
     if !cancel_phrase.is_empty() { return [cancel_phrase.clone()] }
     out
+}
+
+fn refresh_microphone(mut s:Session) needs {IO,Mac,UI,std.sys.Clock,std.sys.Fs} {
+    if s.speech.len()==1 && s.speech[0].direct==(s.binding.provider=="RealTalk") {
+        listen_stop(mut s)
+        listen_start(mut s)
+    }
 }

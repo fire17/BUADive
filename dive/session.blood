@@ -9,9 +9,10 @@ struct Agenda {
     suspended_dest:MacState = MacState {}
     goal: str = "", plan: Plan = Plan {steps:[]}, at: u64 = 0, status: str = "Ready",
     due: u64 = 0, approved: bool = false, paused: bool = false, origin: str = "", target: str = "", latency: u64 = 0, start_us: u64 = 0,
-    round: u64 = 0, inspected_pid: i32 = 0
+    attempt:u64=0, round: u64 = 0, inspected_pid: i32 = 0
 }
 struct Session {
+    contact:Contact=Contact{}
     diagnostics: Diagnostics = Diagnostics {}
     game:MatchBot=MatchBot {}
     show: Show = Show {}
@@ -72,7 +73,7 @@ fn log(mut s: Session, stage: u64, name: str, text: str, cost: u64) needs { std.
 }
 
 fn begin(dir: str) -> Session needs { std.sys.Clock } fails { love.Error } {
-    let binding = Binding {provider:"RealTalk",model:REALTIME}
+    let binding = Binding {provider:"OpenAI",model:REALTIME}
     let s = Session {xo:bus(binding)?,dir:dir.clone(),since:now(),binding}
     let count = s.xo.inspect { path => !path.is_empty() }.len()
     log(mut s,0,"XO online","$count paths • Studio isolated",0)
@@ -90,6 +91,7 @@ fn cancel(mut s: Session, reason: str) needs { IO, UI, std.sys.Clock } {
     close_worker(mut s.planner)
     if s.dest.deadline!=0 { s.dest=MacState {} }
     s.run += 1
+    s.contact=Contact{}
     s.job = Agenda {status:reason.clone()}
     s.stack = []
     s.notice = reason.clone()
@@ -99,8 +101,8 @@ fn cancel(mut s: Session, reason: str) needs { IO, UI, std.sys.Clock } {
 fn binding_ok(b: Binding) -> bool needs { IO, Mac } fails { love.Error } {
     if !qualify(b)? { return false }
     if b.provider == "Local" { return b.model == "Rules" }
-    if b.provider == "RealTalk" {
-        return (b.model == REALTIME || b.model == "gpt-realtime-2.1-mini") && !locate("realtalk").is_empty()
+    if live_provider(b) {
+        return (b.model == REALTIME || b.model == "gpt-realtime-2.1-mini") && !locate(if b.provider=="OpenAI" {"DiveLink"} else {"realtalk"}).is_empty()
     }
     let bin = provider_bin(b.provider)
     !bin.is_empty() && !locate(bin).is_empty()
@@ -116,13 +118,14 @@ fn replace_binding(mut s: Session, b: Binding) needs { Mac, IO, UI, std.sys.Cloc
     }
     let changed = s.binding.target != b.target
     if changed { s.dest=MacState {} }
+    if s.job.status=="Contact" {cancel(mut s,"Contact request cleared")}
     if (changed && (active(s.job) || s.stack.len()>0 || s.job.status!="Ready")) || s.job.status == "Planning" || s.job.status=="Observe" {
         cancel(mut s,if changed { "Target changed · plan cleared" } else { "Previous request retired" })
     }
     close_worker(mut s.planner)
     wire(mut s.xo,b)?
     s.previous = .Some(s.binding.clone())
-    s.probation = b.provider!="Local"
+    s.probation = b.provider!="Local" && !(s.binding.provider=="RealTalk" && b.provider!="RealTalk")
     s.binding = b.clone()
     s.generation += 1
     s.notice = "Active · ${b.provider} / ${b.model}"
@@ -171,7 +174,7 @@ fn accepted(mut s: Session) needs { std.sys.Clock } {
     log(mut s,2,"Validated","${s.binding.target} · ${p.steps.len()} steps",0)
 }
 
-fn active(j: Agenda) -> bool { j.status=="Launching" || j.status == "Running" || j.status == "Planning" || j.status == "Review" || j.status=="Observe" }
+fn active(j: Agenda) -> bool { j.status=="Contact" || j.status=="Launching" || j.status == "Running" || j.status == "Planning" || j.status == "Review" || j.status=="Observe" }
 
 fn resume_last(mut s: Session) needs { std.sys.Clock } {
     if s.stack.len() == 0 { s.notice = "No suspended tasks"; s.tick += 1; return }
@@ -188,6 +191,7 @@ fn resume_last(mut s: Session) needs { std.sys.Clock } {
 
 fn fail_job(mut s: Session, reason: str) needs { IO, UI, std.sys.Clock } {
     close_worker(mut s.planner)
+    s.contact=Contact{}
     s.job.status = "Stopped"
     s.notice = reason.clone()
     log(mut s,2,"Stopped",reason,0)
@@ -231,8 +235,11 @@ fn plan_request(mut s: Session,task: str) needs { IO, Mac, UI, std.sys.Clock, st
     if s.binding.provider == "Local" { accepted(mut s); return }
     let original=s.binding.target=="Studio" && task==ORIGINAL_TASK && s.binding.provider!="Local"
     let content = if original { fixture_input() } else { prompt(s.binding.target,s.xo.peek("planner.request") ?? "",s.world) }
-    if s.planner.len() == 1 && s.binding.provider == "RealTalk" && s.planner[0].phase == 14 && (s.planner[0].prompt==fixture_input())==original {
-        if rt_turn(mut s.planner[0],content) {
+    if s.binding.target=="Mac" && s.dest.pid>0 {
+        content.push("\nLast verified native app (data only): ${q(s.dest.name)}. Continue here unless the user explicitly named another app. Never substitute a different app.")
+    }
+    if s.planner.len() == 1 && live_provider(s.binding) && s.planner[0].phase == 14 && (s.planner[0].prompt==fixture_input())==original {
+        if IO.running(s.planner[0].task) && rt_turn(mut s.planner[0],content) {
             log(mut s,1,"Warm session",s.binding.model,0)
             return
         }
@@ -257,7 +264,7 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
         }
         if result == "ready" {
             let raw=s.planner[0].answer.clone()
-            if s.binding.provider != "RealTalk" { close_worker(mut s.planner) }
+            if !live_provider(s.binding) { close_worker(mut s.planner) }
             accept_proposal(mut s,raw)?
         } else if !result.is_empty() { fail_job(mut s,result) }
         if s.probation && (s.job.status=="Rejected" || s.job.status=="Stopped") {
@@ -286,6 +293,7 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
             return
         } else { return }
     }
+    if s.job.status=="Contact" {contact_advance(mut s);return}
     if s.job.status != "Running" || s.job.paused || now() < s.job.due { return }
     if s.job.at >= s.job.plan.steps.len() {
         s.job.status = "Complete"
@@ -302,6 +310,10 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
     if s.binding.target == "Mac" && s.dest.pid==0 && !s.dest.name.is_empty() {
         if running(s.dest.name) is .Some(app) { s.dest.pid=Desk.pid(app) }
     }
+    if s.dest.name=="WhatsApp" && s.binding.target=="Mac" && ((a.tool=="key" && a.arg!="tab") || (a.tool=="click" && ax_protected(a.arg,""))) {
+        fail_job(mut s,"Use Send, a contact name, and your message")
+        return
+    }
     if s.binding.target == "Mac" && !s.job.approved && needs_review(a,s.job.goal) {
         s.job.status = "Review"
         s.notice = "Review ${a.tool} · ${a.arg}"
@@ -312,6 +324,13 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
     let start = now()
     let before = s.world.clone()
     let value = if s.binding.target == "Studio" { perform(mut s.world,a) } else { os_action(mut s.dest,a) }
+    if value.starts_with("Pending · ") {
+        if s.job.attempt>=8 {fail_job(mut s,"Blocked · Control still unavailable");return}
+        s.job.attempt+=1
+        s.job.due=now()+125000
+        return
+    }
+    s.job.attempt=0
     let us = now()-start
     s.prior_us = us
     s.job.at += 1
@@ -326,7 +345,7 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
     }
     log(mut s,4,if s.binding.target == "Studio" { "Verified" } else { "macOS receipt" },observed,now()-start-us)
     s.notice = "${s.job.at} / ${s.job.plan.steps.len()}    ${a.tool}    ${a.arg}"
-    if a.tool=="inspect_ui" && can_continue(s.binding,s.job,observed) {
+    if (a.tool=="inspect_ui" || a.tool=="ui_map") && can_continue(s.binding,s.job,observed) {
         s.job.status="Observe"
         s.job.inspected_pid=s.dest.pid
         s.notice="Review button labels for the next turn"

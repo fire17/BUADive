@@ -2,6 +2,7 @@ namespace dive
 // A game owns a fresh, unsigned-in browser and a private driver. Nothing here
 // attaches to an existing tab. Only a local computer opponent is accepted.
 struct MatchBot {
+    binding:Binding=Binding {provider:"OpenAI",model:REALTIME}
     mode:str="chess", answers:Vec<str>=[], question:str="", round:u64=0
     active:bool=false, hold:bool=false, dir:str="", scratch:str="", since:u64=0, due:u64=0, stamp:u64=0
     phase:str="", last:str="", status:str="", trace:str="", count:u64=0, retries:u64=0
@@ -21,7 +22,7 @@ fn game_line(mut g:MatchBot,what:str,text:str) needs {std.sys.Clock,std.sys.Fs} 
     g.last=text.clone()
     g.count+=1
     let elapsed=now()-g.since
-    g.trace.push("{\"us\":$elapsed,\"event\":${q(what)},\"detail\":${q(text)},\"ply\":${g.moves.len()}}\n")
+    g.trace.push("{\"us\":$elapsed,\"event\":${q(what)},\"detail\":${q(text)},\"ply\":${g.moves.len()},\"provider\":${q(g.binding.provider)},\"model\":${q(g.binding.model)}}\n")
     if !g.dir.is_empty() { let _=std.sys.write_text("${g.dir}/Game.jsonl",g.trace) ?? () }
 }
 fn game_stop(mut g:MatchBot) needs {IO,UI} {
@@ -44,9 +45,11 @@ fn game_end(mut g:MatchBot,msg:str) needs {IO,UI,Mac,std.sys.Clock,std.sys.Fs} {
 }
 fn begin_bot(mut g:MatchBot,dir:str,mode:str,scratch:str) needs {Mac,UI,IO,std.sys.Clock,std.sys.Fs} {
     game_stop(mut g)
-    g=MatchBot {mode:mode.clone(),dir:dir.clone(),scratch:scratch.clone(),active:true,since:now(),phase:"driver",due:now()+450000}
+    let binding=g.binding.clone()
+    g=MatchBot {binding,mode:mode.clone(),dir:dir.clone(),scratch:scratch.clone(),active:true,since:now(),phase:"driver",due:now()+450000}
     g.web.port=49160+now()%15600
-    if (mode=="chess" && locate("stockfish").is_empty()) || locate("realtalk").is_empty() { game_end(mut g,"Check Stockfish and RealTalk");return }
+    if !live_provider(g.binding) || !(binding_ok(g.binding) ?? false) { game_end(mut g,"Check the selected realtime model");return }
+    if mode=="chess" && locate("stockfish").is_empty() { game_end(mut g,"Check Stockfish");return }
     let .Some(c)=spawn("chromedriver",["--port=${g.web.port}","--log-level=SEVERE"],dir) else { game_end(mut g,"Check ChromeDriver");return }
     g.driver.push(move c)
     game_line(mut g,"Starting",if mode=="krillion" {"Guest browser · Krillion daily"} else {"Guest browser · Martin · White"})
@@ -82,16 +85,19 @@ fn rank_prompt(g:MatchBot) -> str {
     }
     "You are White against the computer Martin. Pick the fastest forcing win among Stockfish legal options. Prefer a positive mate in the fewest moves, else highest centipawns. Only one step tool move with arg the chosen UCI string. Position ${fish_position(g.moves)}. Legal options:$moves"
 }
-fn think_bot(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
-    let task=rank_prompt(g)
+fn game_ask(mut g:MatchBot,task:str) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
     if g.brain.len()>0 {
-        let _=rt_poll(mut g.brain[0])
-        if g.brain[0].phase==14 && g.brain[0].calls<8 && rt_turn(mut g.brain[0],task) { g.phase="pick";return }
+        let state=rt_poll(mut g.brain[0])
+        if state.is_empty() && g.brain[0].phase==14 && g.brain[0].calls<8 && rt_turn(mut g.brain[0],task) { return }
         close_worker(mut g.brain)
     }
-    let .Some(c)=rt_start(Binding{provider:"RealTalk",model:REALTIME},g.scratch,task) else {game_end(mut g,"Cannot start RealTalk");return}
+    let .Some(c)=rt_start(g.binding,g.scratch,task) else {game_end(mut g,"Cannot start ${g.binding.provider}");return}
     g.brain.push(move c)
+}
+fn think_bot(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
+    let task=rank_prompt(g)
     g.phase="pick"
+    game_ask(mut g,task)
 }
 fn bot_proposal(raw:str,f:Fish) -> str {
     let p=parse_reply(raw)
@@ -192,16 +198,16 @@ fn bot_tick(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
         think_bot(mut g);return
     }
     if step=="pick" {
-        let r=poll_answer(mut g.brain[0],Binding{provider:"RealTalk",model:REALTIME})
+        let r=poll_answer(mut g.brain[0],g.binding)
         if r.is_empty() {return}
         let pick=if r=="ready" {bot_proposal(g.brain[0].answer,g.engine)} else {""}
         if pick.is_empty() {
-            if g.retries>=2 {game_end(mut g,"No verified RealTalk move");return}
+            if g.retries>=2 {game_end(mut g,"No verified ${g.binding.provider} move");return}
             g.retries+=1
             close_worker(mut g.brain);think_bot(mut g);return
         }
         g.proposal=pick.clone()
-        game_line(mut g,"RealTalk",pick)
+        game_line(mut g,g.binding.provider.clone(),pick)
         web_step(mut g,"url","","guard");return
     }
     if step=="guard" {
@@ -290,6 +296,15 @@ test "chess moves only target explicit legal squares in a computer game" {
     assert square_css("e1g1",0)=="square-51"
     assert square_css("#bad",2)==""
 }
+test "games default to direct realtime and preserve an explicit provider" {
+    let g=MatchBot {}
+    assert g.binding.provider=="OpenAI" && g.binding.model==REALTIME
+    assert live_provider(g.binding)
+    let b=Binding {provider:"RealTalk",model:"gpt-realtime-2.1-mini",target:"Mac"}
+    let k=MatchBot {mode:"krillion",binding:b.clone()}
+    assert k.binding==b && live_provider(k.binding)
+    assert !live_provider(Binding {})
+}
 
 fn game_tick(mut s:Session) needs {IO,UI,Mac,std.sys.Clock,std.sys.Fs} {
     let count=s.game.count
@@ -297,7 +312,8 @@ fn game_tick(mut s:Session) needs {IO,UI,Mac,std.sys.Clock,std.sys.Fs} {
     if s.game.count==count {return}
     let title=s.game.status.clone()
     let detail=s.game.last.clone()
-    let stage=if title=="RealTalk" || title=="Stockfish" {1u64} else if title=="Played" {3u64} else if title=="Finished" {5u64} else {4u64}
+    let provider=s.game.binding.provider
+    let stage=if title==provider || title.starts_with("$provider · ") || title=="Stockfish" {1u64} else if title=="Played" {3u64} else if title=="Finished" {5u64} else {4u64}
     s.notice=if s.game.active { title.clone() } else { detail.clone() }
     if !s.game.active {s.job.status=if title=="Finished" {"Complete"} else {"Stopped"};s.job.paused=false}
     log(mut s,stage,title,detail,0)

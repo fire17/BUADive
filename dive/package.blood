@@ -4,6 +4,7 @@ Package {
     src: "."
     deps: [Dep { name: "love" }, Dep { name: "flow", allow_ffi: true }]
     caps: [.Stdio, .Env, .Clock, .Fs, .Process]
+    test_caps: [.Clock]
     ffi: Ffi {
         symbols: ["*"]
         macos: Link { frameworks: ["AppKit", "Foundation", "ApplicationServices", "QuartzCore", "AVFoundation"] }

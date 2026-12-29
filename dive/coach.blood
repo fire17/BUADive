@@ -5,7 +5,7 @@ fn game_question(mode:str,position:str) -> str {
 }
 fn coach(dir:str,mode:str,data:str) needs { IO,UI,Mac,std.sys.Fs,std.sys.Stdio,std.sys.Clock } fails {std.sys.IoError} {
     let t=now()
-    let b=Binding{provider:"RealTalk",model:REALTIME}
+    let b=Binding{provider:"OpenAI",model:REALTIME}
     let .Some(c)=rt_start(b,dir,"Do not use desktop tools. Only tool names answer or move are valid here. ${game_question(mode,data)}") else { return }
     defer cleanup(c)
     while now()-t < 19000000 {

@@ -26,7 +26,7 @@ fn local_check(dir: str, use_rt: bool, goal: str) needs { Mac, UI, IO, std.sys.S
 
 const BATCH: str = "Type Love in the query field, submit the query, toggle Enable Turbo, increment the counter once, then finish with done."
 fn warm_check(dir: str) needs { Mac, UI, IO, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, love.Error } {
-    let b = Binding {provider:"RealTalk",model:REALTIME}
+    let b = Binding {provider:"OpenAI",model:REALTIME}
     let xo = bus(b)?
     let t = std.sys.Clock.now()
     let .Some(c) = ask(b,prompt(b.target,BATCH,World {}),dir) else { std.sys.Stdio.write_out("start failed\n")?; return }
@@ -210,7 +210,7 @@ fn voice_check(dir: str, pcm: str) needs { IO,UI,Mac,std.sys.Fs,std.sys.Clock,st
 // enters the desktop dispatch loop, even with an unexpected provider reply.
 fn feedback_check(dir: str) needs { Mac, UI, IO, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { love.Error, std.sys.IoError } {
     let s=begin(dir)?
-    replace_binding(mut s,Binding {target:"Mac",provider:"RealTalk",model:REALTIME})?
+    replace_binding(mut s,Binding {target:"Mac",provider:"OpenAI",model:REALTIME})?
     defer close_worker(mut s.planner)
     let goal="Open Calculator. Inspect its UI before clicking the button for digit seven. Use its exact title from the observation. Finish after one click."
     let t=now()
@@ -246,9 +246,9 @@ fn feedback_check(dir: str) needs { Mac, UI, IO, std.sys.Clock, std.sys.Stdio, s
             propose_again(mut s,obs)?
             assert s.job.status=="Planning" && s.job.round==1
         } else {
-            assert p.steps[0]==action("click","Seven [7]")
+            assert p.steps[0]==action("click","Seven [7]") || p.steps[0]==action("ui_press","Seven [7]")
             assert p.steps.len()==1 || (p.steps.len()==2 && p.steps[1].tool=="done")
         }
     }
-    std.sys.Stdio.write_out("PASS RealTalk · inspect → exact label · no desktop dispatch\n")?
+    std.sys.Stdio.write_out("PASS OpenAI · inspect → exact label · no desktop dispatch\n")?
 }

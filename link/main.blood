@@ -1,0 +1,75 @@
+namespace link
+
+fn picture()->str needs {std.sys.Fs} {
+    let raw=(std.sys.Fs.read_regular_bounded("approved.png",12582912) ?? return "").into_vec()
+    let data="data:image/png;base64,"
+    std.enc.push_base64(mut data,raw.view_of(),raw.len(),std.enc.Base64.Standard)
+    data
+}
+
+fn exchange(mut w:Wire,request:str,id:u64)->bool needs {WireHost,objc.BlockRuntime,std.sys.Clock,std.sys.Stdio} {
+    if !transmit(mut w,request) {speech_problem("Connection failed");return false}
+    let retry=true
+    let began=std.sys.Clock.now()
+    while std.sys.Clock.now()-began<20000000000 {
+        let raw=receive(mut w,200)
+        if raw.is_empty() {continue}
+        if raw.starts_with("!") {speech_problem("Connection closed. Check sign-in and network");return false}
+        let row=parse_json(raw)
+        let kind=json_text(row,"type")
+        if kind=="error" {
+            let code=json_text(field(row,"error"),"code")
+            let hint=if code=="rate_limit_exceeded" {"Model rate limit"} else if code=="invalid_api_key" {"Check OpenAI sign-in"} else if code=="model_not_found" {"Model unavailable"} else {"Model request rejected"}
+            speech_problem(hint)
+            return false
+        }
+        if id==0 && kind=="session.updated" {return speech_emit("{\"is\":\"ready\",\"mode\":\"direct\"}")}
+        if id!=0 && kind=="response.done" {
+            let result=answer(field(row,"response"),id)
+            if result.is_empty() {
+                let response=field(row,"response")
+                let cause=field(field(response,"status_details"),"error")
+                let code=json_text(cause,"code")
+                if code=="rate_limit_exceeded" || code=="insufficient_quota" {speech_problem("Model rate limit");return false}
+                if retry && json_text(response,"status")=="completed" {
+                    // An invalid proposal has no effect. Only the parent dispatches
+                    // steps, so retrying this stateless request cannot replay a tool.
+                    retry=false
+                    if transmit(mut w,request) {continue}
+                }
+                speech_problem(if json_text(response,"status")=="failed" {"Planner response failed"} else {"No complete plan returned"})
+                return false
+            }
+            return speech_emit(result)
+        }
+    }
+    speech_problem("Model timeout")
+    false
+}
+
+fn planner(model:str) needs {WireHost,objc.BlockRuntime,std.sys.Env,std.sys.Fs,std.sys.Stdio,std.sys.Clock} {
+    if model!="gpt-realtime-2.1" && model!="gpt-realtime-2.1-mini" {return}
+    let .Some(w)=dial(model) else {speech_problem("Check OpenAI sign-in and network");return}
+    defer shutdown(move w)
+    if !exchange(mut w,SETUP,0) {return}
+    let reader=std.io.StdinLineReader.new(std.io.Options.bounded(32768))
+    let id=0u64
+    loop {
+        let .Some(line)=(std.io.StdinLineReader.next_line(mut reader) ?? return) else {return}
+        let row=parse_json(line)
+        id+=1
+        let text=json_text(row,"task")
+        if text.is_empty() || field(row,"id").as_u64()!=.Some(id) {return}
+        let frame=std.json.encode(field(row,"frame"))=="true"
+        let data=if frame {picture()} else {""}
+        if frame && data.is_empty() {speech_problem("Missing approved image");return}
+        if !exchange(mut w,payload(text,std.json.encode(field(row,"fixture"))=="true",data),id) {return}
+    }
+}
+pub fn main() {
+    provide { std.sys.Host, std.os.Libc, WireHost, objc.BlockSys, objc.DarwinBlockRuntime, SpeechAudio } {
+        let args=std.os.args()
+        if args.len()==1 && (args[0]=="--transcribe" || args[0]=="--fixture") {transcribe(args[0]=="--fixture")}
+        if args.len()==2 && args[0]=="--model" {planner(args[1])}
+    }
+}

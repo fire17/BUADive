@@ -1,0 +1,155 @@
+namespace dive
+
+// Exact user requests only. This path is separate from the planner's app
+// catalogue and never accepts a path, URL, command line or completion guess.
+const DISCOVERY_DIRS:[str;3]=["/Applications","/System/Applications","/System/Applications/Utilities"]
+
+fn installed_leaf(name:str) -> bool {
+    if name.trim()!=name || name.is_empty() || name.len>120 || name.starts_with("-") || name.starts_with("_") { return false }
+    for i in 0..name.len {
+        let c=name.byte(i)
+        if c>=128 { continue }
+        if c>=65 && c<=90 || c>=97 && c<=122 || c>=48 && c<=57 { continue }
+        if c==32 || c==45 || c==43 || c==95 { continue }
+        return false
+    }
+    for mark in ["\u{200b}","\u{200e}","\u{200f}","\u{2028}","\u{2029}","\u{202d}","\u{202e}","\u{2066}","\u{2067}","\u{2068}","\u{2069}"] {
+        if name.contains(mark) { return false }
+    }
+    true
+}
+fn discover_target(text:str) -> str {
+    if text.len>240 || !native_launch(text).is_empty() || explicit_whatsapp_web(text) { return "" }
+    let input=std.text.ascii_lower_str(text.trim())
+    if input.ends_with(".") || input.ends_with("!") || input.ends_with("?") { input=input[0..input.len-1].trim() }
+    let ask=launch_trim(input,["please","can you","could you","בבקשה","אנא","אפשר","תוכל","אתה יכול"],["please","for me","בבקשה"])
+    for verb in ["open","launch","switch to","start","פתח","תפתח","פתחי","תפתחי","לפתוח","הפעל","תפעיל","עבור"] {
+        if !ask.starts_with("$verb ") { continue }
+        let target=launch_trim(ask[verb.len+1..ask.len].trim(),["לי","את","האפליקציה","אפליקציית","the app"],[])
+        if target.ends_with(".app") { target=target[0..target.len-4].clone() }
+        if !installed_leaf(target) || !launch_name(target).is_empty() { return "" }
+        for separator in [" and "," then "," or "," --"," ואז "," או "," וגם "," ותפתח "," ותכתוב "," ושלח "] {
+            if target.contains(separator) { return "" }
+        }
+        return target.clone()
+    }
+    ""
+}
+fn installed_guard(name:str,id:str) -> bool {
+    if !installed_leaf(name) || !app_name(name).is_empty() { return false }
+    // Keep script runners, administration and installation surfaces out
+    // of automatic voice launch even when their filename has been changed.
+    let label=std.text.ascii_lower_str(name).replace(" ","").replace("-","")
+    let key=std.text.ascii_lower_str(id)
+    if label.starts_with("install") || label.starts_with("uninstall") || key.starts_with("com.apple.applet") { return false }
+    for restricted in ["terminal","scripteditor","automator","shortcuts","keychainaccess","passwords","diskutility","installer","installassistant","screensharing","remotedesktop","systempreferences","systemsettings","iterm","alacritty","ghostty","warp","wezterm","osascript","scriptrunner","uninstall"] {
+        if label==restricted || key.contains(".$restricted") { return false }
+    }
+    if label=="console" || label=="kitty" || label=="powershell" || label=="hyper" { return false }
+    for known in native_apps() { if id==known.bundle { return false } }
+    true
+}
+fn installed_path(path:str,name:str) -> bool {
+    if !installed_leaf(name) { return false }
+    for folder in DISCOVERY_DIRS { if path=="$folder/$name.app" { return true } }
+    false
+}
+fn plain_location(path:str) -> bool needs {Desk,Mac} {
+    !path.is_empty() && unpack(Desk.canonical(ns(path)))==path
+}
+fn installed_bundle(path:str,name:str) -> str needs {Desk,Mac} {
+    if !installed_path(path,name) || !plain_location(path) { return "" }
+    let url=Desk.fileURL(Desk.urls(),ns(path))
+    let .Some(bundle)=Desk.bundle(Desk.bundles(),url) else { return "" }
+    let .Some(raw)=Desk.identifier(bundle) else { return "" }
+    let id=unpack(raw)
+    if id.is_empty() || id.len>220 || !installed_guard(name,id) { return "" }
+    let .Some(binary)=Desk.executablePath(bundle) else { return "" }
+    let file=unpack(binary)
+    if !file.starts_with("$path/Contents/MacOS/") || !plain_location(file) { return "" }
+    let .Some(defaultURL)=Desk.appURL(workspace(),raw) else { return "" }
+    let .Some(registered)=Desk.urlPath(defaultURL) else { return "" }
+    if unpack(registered)!=path { return "" }
+    id
+}
+
+// An activation receipt is valid only for the same named bundle at one
+// of the approved locations. A localized display name alone is insufficient.
+fn match_installed(name:str) -> Option<Obj> needs {Desk,Mac} {
+    if !installed_guard(name,"") { return .None }
+    let apps=Desk.apps(workspace())
+    let result:Option<Obj> = .None
+    for i in 0..Desk.count(apps) {
+        let app=Desk.at(apps,i)
+        if Desk.policy(app)!=0 || Desk.pid(app)<=0 { continue }
+        let .Some(location)=Desk.bundleLocation(app) else { continue }
+        let .Some(raw)=Desk.urlPath(location) else { continue }
+        let path=unpack(raw)
+        if !installed_path(path,name) { continue }
+        let .Some(identifier)=Desk.identifier(app) else { return .None }
+        let id=installed_bundle(path,name)
+        if id.is_empty() || id!=unpack(identifier) || result is .Some { return .None }
+        result=.Some(app)
+    }
+    result
+}
+struct InstalledHit { count:u64=0, name:str="", path:str="" }
+fn discover_candidate(mut hits:InstalledHit,dir:str,leaf:str,query:str) {
+    if !leaf.ends_with(".app") || leaf.len<=4 { return }
+    let stem=leaf[0..leaf.len-4].clone()
+    if std.text.ascii_lower_str(stem)!=query || !installed_path("$dir/$leaf",stem) { return }
+    hits.count+=1
+    hits.name=stem.clone()
+    hits.path="$dir/$leaf"
+}
+fn discover_open(mut dest:MacState,text:str) -> str needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    let query=discover_target(text)
+    if query.is_empty() { return "" }
+    let hits=InstalledHit {}
+    for dir in DISCOVERY_DIRS {
+        let .Some(entries)=Desk.names(IO.manager(IO.files()),ns(dir),0) else { return "" }
+        for i in 0..Desk.count(entries) {
+            discover_candidate(mut hits,dir,unpack(Desk.at(entries,i)),query)
+        }
+    }
+    if hits.count==0 { return "" }
+    dest=MacState {}
+    if hits.count!=1 { return "Blocked · Multiple installed apps with that name" }
+    let name=hits.name.clone()
+    let id=installed_bundle(hits.path,name)
+    if id.is_empty() { return "Blocked · Cannot verify this installed application" }
+    let url=Desk.fileURL(Desk.urls(),ns(hits.path))
+    if !Desk.openURL(workspace(),url) { return "Blocked · Cannot open $name" }
+    dest.name=name.clone()
+    if match_installed(name) is .Some(app) {
+        let _=Desk.focus(app,0)
+        dest.pid=Desk.pid(app)
+        return "Observed $name · PID ${dest.pid}"
+    }
+    dest.deadline=now()+7000000
+    "Launch accepted · waiting for $name"
+}
+
+test "discovery only accepts simple explicit app names absent from the static catalogue" {
+    assert discover_target("Open Dictionary.")=="dictionary"
+    assert discover_target("תפתח לי את Visual Studio Code בבקשה")=="visual studio code"
+    assert discover_target("Please launch Test-Viewer.app")=="test-viewer"
+    for text in ["Open Calculator","Open WhatsApp Web","Open Notes.app","open https://example.org","Don't open X",
+        "Open /tmp/Test.app","open ../Test","open X;type hello","launch X --args","Open X and send","פתח א ואז ב","Type Open Dictionary"] {
+        assert discover_target(text).is_empty()
+    }
+}
+test "discovery rejects duplicate local names, nested paths and privileged launchers" {
+    let hits=InstalledHit {}
+    discover_candidate(mut hits,"/tmp","Example.app","example")
+    discover_candidate(mut hits,"/Applications","Nested/Example.app","nested/example")
+    assert hits.count==0
+    discover_candidate(mut hits,"/Applications","Example.app","example")
+    assert hits.count==1 && hits.name=="Example" && hits.path=="/Applications/Example.app"
+    discover_candidate(mut hits,"/System/Applications","EXAMPLE.app","example")
+    assert hits.count==2
+    assert !installed_guard("Terminal","com.apple.Terminal")
+    assert !installed_guard("Something","com.apple.ScriptEditor2")
+    assert !installed_guard("NotMail","com.apple.mail")
+    assert installed_guard("Dictionary","com.apple.Dictionary")
+}

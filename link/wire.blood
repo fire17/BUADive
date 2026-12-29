@@ -1,0 +1,262 @@
+namespace link
+
+// Use the system WebSocket stack for RFC 6455 reassembly and macOS trust
+// evaluation. Handles used from background callbacks are independently held.
+@repr(transparent) @derive(Copy,Eq)
+struct WebObj { priv raw:u64 }
+shareable extern service WireHost {
+    fn pool() -> u64 = "objc_autoreleasePoolPush"
+    fn drain(p:u64) = "objc_autoreleasePoolPop"
+    @objc("retain") fn keep(o:WebObj) -> WebObj
+    @objc("release") fn release(o:WebObj)
+    @objc("autorelease") fn auto(o:WebObj) -> WebObj
+    @objc("alloc") fn alloc(o:WebObj) -> WebObj
+    @objc("new") fn new(o:WebObj) -> WebObj
+    @objc_class("NSString") fn strings() -> WebObj
+    @objc("initWithBytes:length:encoding:") fn initText(o:WebObj,b:[u8],encoding:u64) -> WebObj
+    @objc("lengthOfBytesUsingEncoding:") fn size(o:WebObj,encoding:u64) -> u64
+    @objc("getCString:maxLength:encoding:") fn bytes(o:WebObj,mut b:[u8],encoding:u64) -> bool
+    @objc_class("NSURL") fn urls() -> WebObj
+    @objc("URLWithString:") fn url(o:WebObj,s:WebObj) -> Option<WebObj>
+    @objc_class("NSMutableURLRequest") fn requests() -> WebObj
+    @objc("requestWithURL:") fn request(o:WebObj,url:WebObj) -> WebObj
+    @objc("setValue:forHTTPHeaderField:") fn header(o:WebObj,value:WebObj,name:WebObj)
+    @objc_class("NSURLSessionConfiguration") fn configs() -> WebObj
+    @objc("ephemeralSessionConfiguration") fn ephemeral(o:WebObj) -> WebObj
+    @objc("setTimeoutIntervalForRequest:") fn timeout(o:WebObj,seconds:f64)
+    @objc("setHTTPShouldSetCookies:") fn cookies(o:WebObj,value:bool)
+    @objc("setURLCache:") fn cache(o:WebObj,value:u64)
+    @objc("setURLCredentialStorage:") fn credentials(o:WebObj,value:u64)
+    @objc_class("NSURLSession") fn sessions() -> WebObj
+    @objc("sessionWithConfiguration:delegate:delegateQueue:") fn session(o:WebObj,cfg:WebObj,delegate:WebObj,queue:u64) -> WebObj
+    @objc_class("NSObject") fn objects() -> WebObj
+    fn findClass(name:std.ffi.CStr) -> Option<WebObj> = "objc_getClass"
+    fn allocateClass(parent:WebObj,name:std.ffi.CStr,extra:u64) -> Option<WebObj> = "objc_allocateClassPair"
+    fn registerClass(c:WebObj) = "objc_registerClassPair"
+    fn disposeClass(c:WebObj) = "objc_disposeClassPair"
+    fn selector(name:std.ffi.CStr) -> u64 = "sel_registerName"
+    fn addMethod(c:WebObj,sel:u64,address:u64,types:std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("dive_refuse_redirect") fn noRedirect() -> std.ffi.CFn<fn(u64,u64,u64,u64,u64,u64,u64)->()>
+    @objc("webSocketTaskWithRequest:") fn socket(o:WebObj,req:WebObj) -> WebObj
+    @objc("setMaximumMessageSize:") fn limit(o:WebObj,n:u64)
+    @objc("resume") fn resume(o:WebObj)
+    @objc("cancelWithCloseCode:reason:") fn close(o:WebObj,code:i64,reason:u64)
+    @objc("invalidateAndCancel") fn invalidate(o:WebObj)
+    @objc_class("NSURLSessionWebSocketMessage") fn messages() -> WebObj
+    @objc("initWithString:") fn message(o:WebObj,text:WebObj) -> WebObj
+    @objc("string") fn string(o:WebObj) -> Option<WebObj>
+    @objc("closeCode") fn closeCode(o:WebObj) -> i64
+    @objc("sendMessage:completionHandler:") fn send(o:WebObj,msg:WebObj,done:objc.OnceBlock<fn(u64) -> ()>)
+    @objc("receiveMessageWithCompletionHandler:") fn read(o:WebObj,done:objc.OnceBlock<fn(u64,u64) -> ()>)
+    @objc_block("once") fn onSend(f:u64 -> ()) -> objc.OnceBlock<fn(u64) -> ()>
+    @objc_block("once") fn onRead(f:(u64,u64) -> ()) -> objc.OnceBlock<fn(u64,u64) -> ()>
+    @objc_class("NSConditionLock") fn locks() -> WebObj
+    @objc("lock") fn lock(o:WebObj)
+    @objc("unlock") fn unlock(o:WebObj)
+    @objc("unlockWithCondition:") fn signal(o:WebObj,flag:i64)
+    @objc("lockWhenCondition:beforeDate:") fn wait(o:WebObj,flag:i64,time:WebObj) -> bool
+    @objc_class("NSDate") fn dates() -> WebObj
+    @objc("dateWithTimeIntervalSinceNow:") fn after(o:WebObj,seconds:f64) -> WebObj
+    @objc_class("NSMutableArray") fn arrays() -> WebObj
+    @objc("count") fn count(o:WebObj) -> u64
+    @objc("objectAtIndex:") fn at(o:WebObj,index:u64) -> WebObj
+    @objc("addObject:") fn add(o:WebObj,item:WebObj)
+}
+extern service RedirectCompletion {
+    @indirect fn reply(invoke:u64,receiver:u64,request:u64)
+}
+// NSURLSessionTaskDelegate. Passing nil to the system completion handler
+// rejects every redirect, including those that stay on the same host.
+@c_fn("dive_refuse_redirect")
+pub fn refuse_redirect(this:u64,selector:u64,session:u64,task:u64,response:u64,proposed:u64,completion:u64) {
+    if completion==0 { return }
+    provide { std.Unsafe } {
+        // Darwin 64-bit Block ABI: invoke is the third machine word.
+        let invoke=std.ffi.Ptr.from_raw<u64>(completion).read_at(2)
+        provide { RedirectCompletion } { RedirectCompletion.reply(invoke,completion,0) }
+    }
+}
+fn wire_delegate() -> Option<WebObj> needs {WireHost} {
+    let label=c"BUADivePrivateNoRedirect"
+    if WireHost.findClass(label) is .Some(t) { return .Some(WireHost.auto(WireHost.new(t))) }
+    let .Some(cls)=WireHost.allocateClass(WireHost.objects(),label,0) else { return .None }
+    let sel=WireHost.selector(c"URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:")
+    if !WireHost.addMethod(cls,sel,WireHost.noRedirect().raw(),c"v@:@@@@@?") {
+        WireHost.disposeClass(cls)
+        return .None
+    }
+    WireHost.registerClass(cls)
+    .Some(WireHost.auto(WireHost.new(cls)))
+}
+fn web_string(value:str)->WebObj needs {WireHost} {
+    WireHost.auto(WireHost.initText(WireHost.alloc(WireHost.strings()),value,4))
+}
+fn web_text(s:WebObj)->str needs {WireHost} {
+    let n=WireHost.size(s,4)
+    if n==0 || n>20971520 { return "!error" }
+    let data=std.Vec.filled(n+1,0u8)
+    if !WireHost.bytes(s,mut data.slice_mut(0,n+1),4) { return "!error" }
+    std.text.from_utf8_slice(data.view_of()[0..n]) ?? "!error"
+}
+
+// Borrow the login document. Only the access token is decoded into a new
+// string, so unrelated credentials stay inside the original wipeable buffer.
+fn wire_login(src:[u8]) -> str {
+    let docs=std.json.Cursor.new(src)
+    let .Some(doc)=(docs.next_doc() ?? return "") else {return ""}
+    if (docs.next_doc() ?? return "") is .Some(_) {return ""}
+    let tokens=doc.field("tokens") ?? return ""
+    let key=tokens.field("access_token") ?? return ""
+    key.as_str() ?? ""
+}
+fn wire_identity() -> str needs {std.sys.Env,std.sys.Fs} {
+    let explicit=std.sys.Env.var_non_empty("OPENAI_API_KEY") ?? ""
+    if !explicit.is_empty() { return explicit }
+    let home=std.sys.Env.var_non_empty("HOME") ?? ""
+    let conf=std.sys.Env.var_non_empty("CODEX_HOME") ?? "$home/.codex"
+    if !conf.starts_with("/") || (home.is_empty() && conf=="/.codex") { return "" }
+    let bytes=std.sys.Fs.read_regular_bounded_nofollow("$conf/auth.json",262144) ?? return ""
+    defer bytes.zeroize()
+    wire_login(bytes.view_of())
+}
+fn wire_token_ok(token:str)->bool {
+    if token.len<10 || token.len>32768 { return false }
+    for i in 0..token.len {
+        let b=token.byte(i)
+        if !((b>=65 && b<=90) || (b>=97 && b<=122) || (b>=48 && b<=57) ||
+             b==43 || b==45 || b==46 || b==47 || b==61 || b==95 || b==126) { return false }
+    }
+    true
+}
+
+struct Wire { session:WebObj,task:WebObj,pending:bool=false,readLock:Option<WebObj>=.None,inbox:Option<WebObj>=.None,closed:bool=false }
+fn wire_endpoint(model:str)->str {
+    let base="wss://api.openai.com/v1/realtime"
+    if model=="transcribe" { return "$base?intent=transcription" }
+    if model=="gpt-realtime-2.1" || model=="gpt-realtime-2.1-mini" { return "$base?model=$model" }
+    ""
+}
+
+fn dial(model:str)->Option<Wire> needs {WireHost,objc.BlockRuntime,std.sys.Env,std.sys.Fs} {
+    let endpoint=wire_endpoint(model)
+    if endpoint.is_empty() { return .None }
+    let pool=WireHost.pool()
+    defer WireHost.drain(pool)
+    let .Some(url)=WireHost.url(WireHost.urls(),web_string(endpoint)) else { return .None }
+    let auth=wire_identity()
+    defer std.text.zeroize(mut auth)
+    if !wire_token_ok(auth) { return .None }
+    let field="Bearer $auth"
+    defer std.text.zeroize(mut field)
+    let req=WireHost.request(WireHost.requests(),url)
+    WireHost.header(req,web_string(field),web_string("Authorization"))
+    let cfg=WireHost.ephemeral(WireHost.configs())
+    WireHost.cookies(cfg,false)
+    WireHost.cache(cfg,0)
+    WireHost.credentials(cfg,0)
+    WireHost.timeout(cfg,15.0)
+    let .Some(delegate)=wire_delegate() else { return .None }
+    let session=WireHost.keep(WireHost.session(WireHost.sessions(),cfg,delegate,0))
+    let task=WireHost.keep(WireHost.socket(session,req))
+    WireHost.limit(task,20971520)
+    WireHost.resume(task)
+    .Some(Wire {session,task})
+}
+
+fn transmit(mut w:Wire,data:str)->bool needs {WireHost,objc.BlockRuntime} {
+    if w.closed || data.is_empty() || data.len>20971520 { return false }
+    let pool=WireHost.pool()
+    defer WireHost.drain(pool)
+    let lock=WireHost.new(WireHost.locks())
+    let done=WireHost.keep(lock)
+    defer WireHost.release(lock)
+    let errors=WireHost.new(WireHost.arrays())
+    let report=WireHost.keep(errors)
+    defer WireHost.release(errors)
+    let cb=WireHost.onSend({ err =>
+        WireHost.lock(done)
+        if err!=0 { WireHost.add(report,WebObj{raw:err}) }
+        WireHost.signal(done,1)
+        WireHost.release(report)
+        WireHost.release(done)
+    })
+    defer objc.once_block_release(move cb)
+    let msg=WireHost.auto(WireHost.message(WireHost.alloc(WireHost.messages()),web_string(data)))
+    WireHost.send(w.task,msg,cb)
+    if !WireHost.wait(lock,1,WireHost.after(WireHost.dates(),12.0)) { w.closed=true;return false }
+    WireHost.unlock(lock)
+    if WireHost.count(errors)>0 { w.closed=true;return false }
+    true
+}
+fn receive(mut w:Wire,timeout_ms:u64)->str needs {WireHost,objc.BlockRuntime} {
+    if w.closed { return "!closed" }
+    let pool=WireHost.pool()
+    defer WireHost.drain(pool)
+    if !w.pending {
+        let lock=WireHost.new(WireHost.locks())
+        let inbox=WireHost.new(WireHost.arrays())
+        w.readLock=.Some(lock)
+        w.inbox=.Some(inbox)
+        w.pending=true
+        let ready=WireHost.keep(lock)
+        let items=WireHost.keep(inbox)
+        let cb=WireHost.onRead({ msg,err =>
+            WireHost.lock(ready)
+            if err==0 && msg!=0 { WireHost.add(items,WebObj{raw:msg}) }
+            WireHost.signal(ready,1)
+            WireHost.release(items)
+            WireHost.release(ready)
+        })
+        defer objc.once_block_release(move cb)
+        WireHost.read(w.task,cb)
+    }
+    let .Some(lock)=w.readLock else { return "!error" }
+    let .Some(inbox)=w.inbox else { return "!error" }
+    if !WireHost.wait(lock,1,WireHost.after(WireHost.dates(),timeout_ms.to_f64()/1000.0)) { return "" }
+    WireHost.unlock(lock)
+    w.pending=false
+    w.readLock=.None
+    w.inbox=.None
+    defer WireHost.release(lock)
+    defer WireHost.release(inbox)
+    if WireHost.count(inbox)==0 {
+        w.closed=true
+        return if WireHost.closeCode(w.task)==0 { "!error" } else { "!closed" }
+    }
+    let .Some(s)=WireHost.string(WireHost.at(inbox,0)) else { return "!error" }
+    web_text(s)
+}
+fn shutdown(move w:Wire) needs {WireHost} {
+    let pool=WireHost.pool()
+    defer WireHost.drain(pool)
+    if !w.closed { WireHost.close(w.task,1000,0) }
+    WireHost.invalidate(w.session)
+    if w.readLock is .Some(lock) { WireHost.release(lock) }
+    if w.inbox is .Some(items) { WireHost.release(items) }
+    WireHost.release(w.task)
+    WireHost.release(w.session)
+}
+
+test "Realtime endpoints are fixed and model text cannot inject URL components" {
+    assert wire_endpoint("transcribe")=="wss://api.openai.com/v1/realtime?intent=transcription"
+    for model in ["gpt-realtime-2.1","gpt-realtime-2.1-mini"] {
+        assert wire_endpoint(model)=="wss://api.openai.com/v1/realtime?model=$model"
+    }
+    for other in ["","wss://other.example","gpt-realtime-2.1&x=1","transcribe#x"] {
+        assert wire_endpoint(other).is_empty()
+    }
+}
+test "Only tokens.access_token in a single valid login document is accepted" {
+    assert wire_login("{\"tokens\":{\"access_token\":\"example-one\"}}")=="example-one"
+    for bad in ["","{}","{\"access_token\":\"example-one\"}","{\"tokens\":{\"refresh_token\":\"other\"}}",
+                "{\"tokens\":{\"access_token\":2}}","{\"tokens\":{\"access_token\":\"example-one\"}}{}"] {
+        assert wire_login(bad).is_empty()
+    }
+}
+test "Authorization rejects whitespace, line breaks and oversized tokens" {
+    assert wire_token_ok("example-123.A_b+~==")
+    for bad in ["","a b c d e f g","example-123\r\nfield","example-אבג"] {
+        assert !wire_token_ok(bad)
+    }
+    assert !wire_token_ok("x".repeat(32769))
+}

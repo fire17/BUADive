@@ -11,8 +11,8 @@ const CLOUD: u64 = 0xeff3f5
 const EDGE: u64 = 0xd8e1e7
 const WHITE: u64 = 0xf6fbff
 const RED: u64 = 0xaf353e
-const PROVIDERS: [str;8] = ["RealTalk","Local","Ollama","Antigravity","Codex","OpenCode","Claude","LM Studio"]
-const MODELS: [str;8] = [REALTIME,"Rules","qwen3:0.6b","gemini-helium-low","gpt-6.1-terra","opencode/deepseek-v4.1-flash-free","sonnet","local-model"]
+const PROVIDERS: [str;9] = ["OpenAI","Local","Ollama","Antigravity","Codex","OpenCode","Claude","LM Studio","RealTalk"]
+const MODELS: [str;9] = [REALTIME,"Rules","qwen3:0.6b","gemini-helium-low","gpt-6.1-terra","opencode/deepseek-v4.1-flash-free","sonnet","local-model",REALTIME]
 const NODES: [str;6] = ["Input","Planner","Policy","Executor","Observer","Timeline"]
 const PATHS: [str;6] = ["input.request","agent.plan","agent.validate","tool.result","agent.observe","view.last"]
 
@@ -48,7 +48,7 @@ fn stamp(e: Entry) -> str {
 }
 fn describe(s: Session,i: u64) -> str {
     match i {
-        0 => if s.speech.len()>0 { "RealTalk voice" } else { "Text / steering" },
+        0 => if s.speech.len()>0 { "Voice" } else { "Text / steering" },
         1 => if !s.job.origin.is_empty() { s.job.origin.clone() } else { s.binding.model.clone() },
         2 => if s.binding.target=="Mac" { "App & action checks" } else { "Studio only" },
         3 => if s.job.at>0 && s.job.at<=s.job.plan.steps.len() { s.job.plan.steps[s.job.at-1].tool.clone() } else { s.binding.target.clone() },
@@ -130,7 +130,7 @@ fn compare(v: Obj,s: Session) needs { Mac,UI } {
         code(v,990.0,y,82.0,"${cold[i]} ms",SUB)
     }
     txt(v,417.0,593.0,640.0,"These timings come from MODELS.md. Different machines and tools affect latency.",13.0,SUB)
-    txt(v,417.0,621.0,640.0,"RealTalk passes a proposed batch to the same policy and execution path.",13.0,SUB)
+    txt(v,417.0,621.0,640.0,"The selected model passes a proposed batch to the same policy and execution path.",13.0,SUB)
 }
 
 fn dashboard(mut sh: Shell,s: Session,draft: Binding) needs { Mac, UI, IO } {
@@ -162,14 +162,14 @@ fn dashboard(mut sh: Shell,s: Session,draft: Binding) needs { Mac, UI, IO } {
     }
     line(v,26.0,278.0,338.0,EDGE)
     bold(v,26.0,291.0,199.0,"Planner",16.0,INK)
-    code(v,256.0,295.0,111.0,"REV   ${s.generation}",TEAL)
-    for i in 0..8u64 {
+    code(v,153.0,295.0,100.0,"REV   ${s.generation}",TEAL)
+    for i in 0..9u64 {
         let x=26.0+(i%3).to_f64()*115.0
         let y=322.0+(i/3).to_f64()*30.0
         let sel=draft.provider==PROVIDERS[i]
         button(mut sh,v,x,y,108.0,25.0,"provider$i",PROVIDERS[i],if sel { DARK } else { CLOUD },if sel { SEA } else { INK })
     }
-    button(mut sh,v,256.0,382.0,108.0,25.0,"undo","Rollback",0xe2f6f0,TEAL)
+    button(mut sh,v,256.0,288.0,108.0,25.0,"undo","Rollback",0xe2f6f0,TEAL)
     box(v,26.0,420.0,338.0,42.0,CLOUD,8.0)
     button(mut sh,v,26.0,474.0,164.0,32.0,"studio","Studio",if draft.target=="Studio" { DARK } else { CLOUD },if draft.target=="Studio" { SEA } else { INK })
     button(mut sh,v,197.0,474.0,167.0,32.0,"mac","My Mac",if draft.target=="Mac" { DARK } else { CLOUD },if draft.target=="Mac" { SEA } else { INK })

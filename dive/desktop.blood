@@ -3,6 +3,19 @@ namespace dive
 // Text, key and button writes require review. No arbitrary paths, interpreter
 // or pasteboard reads. Input is bound to a running application's PID.
 extern service Desk {
+    @objc("fileURLWithPath:") fn fileURL(o:Obj,p:Obj)->Obj
+    @objc("path") fn urlPath(o:Obj)->Option<Obj>
+    @objc("bundleURL") fn bundleLocation(o:Obj)->Option<Obj>
+    @objc("stringByResolvingSymlinksInPath") fn canonical(o:Obj)->Obj
+    @objc("executablePath") fn executablePath(o:Obj)->Option<Obj>
+    fn batch(item:Obj,keys:Obj,opts:u32,mut values:u64) -> i32 = "AXUIElementCopyMultipleAttributeValues"
+    fn set(item:Obj,key:Obj,value:Obj) -> i32 = "AXUIElementSetAttributeValue"
+    fn equal(a:Obj,b:Obj) -> bool = "CFEqual"
+    fn boolId() -> u64 = "CFBooleanGetTypeID"
+    fn boolean(item:Obj) -> bool = "CFBooleanGetValue"
+    @objc_class("NSNumber") fn numbers() -> Obj
+    @objc("numberWithBool:") fn flag(cls:Obj,b:bool) -> Obj
+
     @objc_class("NSWorkspace") fn cls() -> Obj
     @objc("sharedWorkspace") fn shared(o: Obj) -> Obj
     @objc("contentsOfDirectoryAtPath:error:") fn names(o: Obj,path: Obj,err: u64) -> Option<Obj>
@@ -24,6 +37,8 @@ extern service Desk {
     @objc("stringByAddingPercentEncodingWithAllowedCharacters:") fn encode(o: Obj, allowed: Obj) -> Option<Obj>
     @objc_class("NSCharacterSet") fn chars() -> Obj
     @objc("alphanumericCharacterSet") fn letters(o: Obj) -> Obj
+    @objc("dictionaryWithObject:forKey:") fn pair(o:Obj,value:Obj,key:Obj)->Obj
+    fn requestAccess(options:Obj)->bool = "AXIsProcessTrustedWithOptions"
     fn trusted() -> bool = "AXIsProcessTrusted"
     fn application(pid: i32) -> Obj = "AXUIElementCreateApplication"
     fn copyAttr(obj: Obj, attr: Obj, mut value: u64) -> i32 = "AXUIElementCopyAttributeValue"
@@ -46,7 +61,7 @@ struct Span { start: u64, length: u64 }
 fn workspace() -> Obj needs { Desk } { Desk.shared(Desk.cls()) }
 fn running(name: str) -> Option<Obj> needs { Desk, Mac } {
     let expected=native_bundle(name)
-    if expected.is_empty() { return .None }
+    if expected.is_empty() { return match_installed(name) }
     let apps = Desk.apps(workspace())
     for i in 0..Desk.count(apps) {
         let app = Desk.at(apps,i)
@@ -101,12 +116,26 @@ fn scan(mut s: Scan, item: Obj, query: str, depth: u64) needs { Desk, Mac, UI, s
     }
 }
 struct MacState { name: str = "", pid: i32 = 0, deadline:u64=0 }
+// This opens the system panel. Only the user can grant macOS access.
+fn request_access(mut s:Session) needs {Desk,Mac,IO,std.sys.Clock} {
+    if !Desk.trusted() {
+        let options=Desk.pair(IO.maps(),Desk.flag(Desk.numbers(),true),ns("AXTrustedCheckOptionPrompt"))
+        let _=Desk.requestAccess(options)
+        if Desk.url(Desk.urls(),ns("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")) is .Some(url) {
+            let _=Desk.openURL(workspace(),url)
+        }
+    }
+    s.notice=if Desk.trusted() {"Mac control enabled"} else {"Enable BUA Dive Love in Accessibility"}
+    s.tick+=1
+}
+
 fn os_action(mut dest: MacState, a: Action) -> str needs { Desk, Mac, UI, IO, std.sys.Clock } {
     // A switch always invalidates the previous PID, even if the new request fails.
     if a.tool=="open_app" || a.tool=="open_url" || a.tool=="open_folder" || a.tool=="search" {
         dest=MacState {}
     }
     if !desktop(a) { return "Blocked · invalid tool" }
+    if a.tool.starts_with("ui_") { return ax_action(dest,a) }
     if a.tool == "list_apps" { return list_apps() }
     if a.tool == "list_files" {
         let path=ns("${unpack(IO.home())}/Downloads")

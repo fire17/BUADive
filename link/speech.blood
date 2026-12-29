@@ -1,0 +1,273 @@
+namespace link
+
+// Open one input-only stream in this process. Stop and parent EOF close the
+// device. A fixture never initialises PortAudio or selects a system device.
+@repr(C)
+struct SpeechFd { fd:i32, events:i16, returned:i16 }
+extern service SpeechAudio {
+    fn poll(mut fd:SpeechFd,count:u32,timeout:i32) -> i32 = "poll"
+    fn read(fd:i32,@ptr mut buf:[u8],size:u64) -> i64 = "read"
+    fn init() -> i32 = "Pa_Initialize"
+    fn terminate() -> i32 = "Pa_Terminate"
+    fn open(mut stream:u64,inputs:i32,outputs:i32,format:u64,hz:f64,frames:u64,callback:u64,context:u64) -> i32 = "Pa_OpenDefaultStream"
+    fn start(stream:u64) -> i32 = "Pa_StartStream"
+    fn available(stream:u64) -> i64 = "Pa_GetStreamReadAvailable"
+    fn capture(stream:u64,@ptr mut buf:[u8],frames:u64) -> i32 = "Pa_ReadStream"
+    fn close(stream:u64) -> i32 = "Pa_CloseStream"
+}
+fn speech_parent() -> bool needs { SpeechAudio } {
+    let state=SpeechFd {fd:0,events:1,returned:0}
+    let ret=SpeechAudio.poll(mut state,1,0)
+    if ret==0 { return true }
+    if ret<0 || (state.returned & 56)!=0 { return false }
+    if (state.returned & 1)==0 { return true }
+    let data:[u8;1024]=[0;1024]
+    let n=SpeechAudio.read(0,mut data,1024)
+    if n<=0 { return false }
+    let msg=std.text.from_utf8_lossy(data[0..n.to_u64()])
+    !msg.contains("\"off\"") && !msg.contains("\"stop\"")
+}
+fn speech_emit(row:str) -> bool needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out("$row\n")?; true } catch { _ => false }
+}
+fn speech_problem(message:str) needs { std.sys.Stdio } {
+    let _=speech_emit("{\"is\":\"problem\",\"text\":${quote(message)},\"fatal\":true}")
+}
+fn speech_start() -> u64 needs { SpeechAudio } {
+    if SpeechAudio.init()!=0 { return 0 }
+    let stream=0u64
+    // paInt16, 960 samples at 24 kHz = one 40 ms frame.
+    if SpeechAudio.open(mut stream,1,0,8,24000.0,960,0,0)==0 && stream!=0 {
+        if SpeechAudio.start(stream)==0 { return stream }
+        let _=SpeechAudio.close(stream)
+    }
+    let _=SpeechAudio.terminate()
+    0
+}
+fn speech_close(device:u64) needs { SpeechAudio } {
+    if device!=0 {
+        let _=SpeechAudio.close(device)
+        let _=SpeechAudio.terminate()
+    }
+}
+
+// Keep the Dictate language pair and low delay. RealTalk's speech prompt
+// also specifies the script, which matters for short Hebrew imperatives.
+// Vocabulary hints must never rewrite a transcript or suggest an approval.
+const SPEECH_SETUP:str="{\"type\":\"session.update\",\"session\":{\"type\":\"transcription\",\"audio\":{\"input\":{\"format\":{\"type\":\"audio/pcm\",\"rate\":24000},\"noise_reduction\":{\"type\":\"far_field\"},\"turn_detection\":null,\"transcription\":{\"model\":\"gpt-live-transcribe\",\"languages\":[\"he\",\"en\"],\"delay\":\"low\",\"prompt\":\"The speaker talks in Hebrew and English only, often switching between them mid-sentence. Transcribe Hebrew in Hebrew letters and English in English.\",\"keywords\":[\"Sculta\",\"Excalidraw\",\"RealTalk\",\"BUA Dive\",\"WhatsApp\",\"Krillion\",\"Agent Wayz\",\"וואטסאפ\",\"תפתח את הוואטסאפ\",\"תפעיל דמו\",\"תתחיל את הדמו\",\"תשחק שחמט\",\"תצייר בית\",\"תראה לי מה קורה\"]}}}}}"
+const SPEECH_COMMIT:str="{\"type\":\"input_audio_buffer.commit\"}"
+struct SpeechGate {
+    floor:f64=200.0
+    history:u64=0
+    active:bool=false
+    frames:u64=0
+    quiet:u64=0
+    before:Vec<str>=[]
+    level:f64=0.0
+    last:f64=0.0
+    meter:u64=0
+}
+// Squared energy and peak are independent of integer sign overflow, including
+// the full-scale negative sample. PCM bytes never leave memory as files.
+fn speech_measure(mut g:SpeechGate,data:[u8]) -> bool {
+    if data.len!=1920 { return false }
+    let total=0.0
+    let peak=0.0
+    for j in 0..960u64 {
+        let u=data[j*2].to_i64()+256*data[j*2+1].to_i64()
+        let sample=(if u>=32768 {u-65536} else {u}).to_f64()
+        total+=sample*sample
+        let amplitude=std.f64.abs(sample)
+        if amplitude>peak {peak=amplitude}
+    }
+    let gain=std.f64.sqrt(peak/32768.0)*1.4
+    g.level=if gain>1.0 {1.0} else {gain}
+    let rms=std.f64.sqrt(total/960.0)
+    if rms<g.floor*3.0 {
+        let limit=if rms<12.0 {12.0} else {rms}
+        let rise=g.floor*1.004+0.05
+        g.floor=if limit<rise {limit} else {rise}
+    } else {g.floor*=1.0015}
+    rms>110.0 && rms>g.floor*3.0
+}
+fn speech_append(data:[u8]) -> str {
+    let body="{\"type\":\"input_audio_buffer.append\",\"audio\":\""
+    std.enc.push_base64(mut body,data,data.len,.Standard)
+    body.push("\"}")
+    body
+}
+// Confirm two of three loud frames. Send up to 480 ms of preroll only when
+// speech starts. Until then the oldest local frame is discarded every 40 ms.
+fn speech_packets(mut g:SpeechGate,data:[u8]) -> Vec<str> {
+    let hot=speech_measure(mut g,data)
+    g.history=(g.history*2+if hot {1u64} else {0u64}) & 7
+    let out:Vec<str>=[]
+    if !g.active {
+        if g.before.len()>=12 {let _=g.before.remove(0) ?? return []}
+        g.before.push(move speech_append(data))
+        if g.history==3 || g.history==5 || g.history==6 || g.history==7 {
+            g.active=true
+            g.frames=0
+            g.quiet=0
+            std.mem.swap(mut out,mut g.before)
+        }
+        return out
+    }
+    out.push(move speech_append(data))
+    g.frames+=1
+    g.quiet=if hot {0} else {g.quiet+1}
+    if g.quiet>=18 || (g.frames>700 && g.quiet>=7) {
+        out.push(SPEECH_COMMIT.clone())
+        g.active=false
+        g.history=0
+    }
+    out
+}
+
+struct SpeechPart { id:str, text:str }
+fn speech_user(id:str,text:str,done:bool) -> str {
+    "{\"is\":\"user\",\"id\":${quote(id)},\"text\":${quote(text.trim())},\"done\":${std.json.encode(done)}}"
+}
+fn speech_event(mut pending:Vec<SpeechPart>,event:std.json.Value) -> str {
+    let kind=json_text(event,"type")
+    if kind=="error" {return "!error"}
+    if kind.ends_with("session.updated") {return "!ready"}
+    let delta=kind=="conversation.item.input_audio_transcription.delta"
+    let done=kind=="conversation.item.input_audio_transcription.completed"
+    let failed=kind=="conversation.item.input_audio_transcription.failed"
+    if !(delta || done || failed) {return ""}
+    let id=json_text(event,"item_id")
+    if id.is_empty() || id.len>256 {return "!error"}
+    let index=pending.len()
+    for i in 0..pending.len() {if pending[i].id==id {index=i;break}}
+    if delta {
+        if index==pending.len() {
+            if index>=12 {return "!error"}
+            pending.push(move SpeechPart {id:id.clone(),text:""})
+        }
+        pending[index].text.push(json_text(event,"delta"))
+        if pending[index].text.len>8000 {return "!error"}
+        return speech_user(id,pending[index].text,false)
+    }
+    if index<pending.len() {let _=pending.remove(index) ?? return "!error"}
+    // Never execute a partial hypothesis as a command after a failed turn.
+    if failed {return speech_user(id,"",true)}
+    speech_user(id,json_text(event,"transcript"),true)
+}
+
+fn transcribe(fixture:bool) needs { SpeechAudio,std.sys.Stdio,std.sys.Clock,std.sys.Fs,std.sys.Env,WireHost,objc.BlockRuntime } {
+    if !speech_parent() { return }
+    let .Some(wire)=dial("transcribe") else {speech_problem("Cannot connect to transcription");return}
+    defer shutdown(move wire)
+    if !transmit(mut wire,SPEECH_SETUP) {speech_problem("Cannot start transcription");return}
+    let began=std.sys.Clock.now()
+    let pending:Vec<SpeechPart>=[]
+    loop {
+        if !speech_parent() {return}
+        let line=receive(mut wire,24)
+        if line.starts_with("!") || std.sys.Clock.now()-began>12000000000 {
+            speech_problem("Transcription unavailable");return
+        }
+        if line.is_empty() { continue }
+        let state=speech_event(mut pending,parse_json(line))
+        if state=="!error" {speech_problem("Transcription session rejected");return}
+        if state=="!ready" {break}
+    }
+    if !speech_parent() {return}
+    let device=if fixture {0u64} else {speech_start()}
+    if !fixture && device==0 {speech_problem("Microphone unavailable. Check microphone access.");return}
+    defer speech_close(device)
+    if !speech_emit("{\"is\":\"ready\",\"mode\":\"dictate\",\"v\":1,\"version\":\"direct\"}") {return}
+    if !speech_emit("{\"is\":\"mic\",\"open\":true}") {return}
+    let g=SpeechGate {}
+    let recording:Vec<u8>=[]
+    let position=0u64
+    let due=std.sys.Clock.now()
+    let last_frame=due
+    loop {
+        if !speech_parent() {return}
+        let line=receive(mut wire,8)
+        if line.starts_with("!") {speech_problem("Voice disconnected");return}
+        if !line.is_empty() {
+            let out=speech_event(mut pending,parse_json(line))
+            if out=="!error" {speech_problem("Transcription failed");return}
+            if !out.is_empty() && !out.starts_with("!") && !speech_emit(out) {return}
+        }
+        let at=std.sys.Clock.now()
+        let pcm:[u8;1920]=[0;1920]
+        if fixture {
+            if at<due {continue}
+            if recording.len()==0 {
+                if !(std.sys.Fs.exists("dictate.pcm") ?? false) {continue}
+                let sample=try { std.sys.Fs.read_regular_bounded("dictate.pcm",1000000)?.into_vec() } catch { _=>[] }
+                if sample.len()==0 {continue}
+                recording=move sample
+                due=at
+            }
+            for j in 0..1920u64 {
+                if position==recording.len() {break}
+                pcm[j]=recording[position]
+                position+=1
+            }
+            due+=40000000
+        } else {
+            let frames=SpeechAudio.available(device)
+            if frames<0 || at-last_frame>5000000000 {speech_problem("Microphone disconnected");return}
+            if frames<960 {continue}
+            let code=SpeechAudio.capture(device,mut pcm,960)
+            if code!=0 && code != -9981 {speech_problem("Microphone stopped");return}
+            last_frame=at
+        }
+        for message in speech_packets(mut g,pcm) {
+            if !transmit(mut wire,message) {speech_problem("Voice disconnected");return}
+        }
+        if at>=g.meter && (std.f64.abs(g.level-g.last)>0.02 || (g.level==0.0 && g.last!=0.0)) {
+            if !speech_emit("{\"is\":\"level\",\"v\":${std.json.encode(g.level)}}") {return}
+            g.last=g.level
+            g.meter=at+70000000
+        }
+    }
+}
+
+test "Direct speech asks for the Hebrew script and preserves the actual transcript" {
+    let session=field(parse_json(SPEECH_SETUP),"session")
+    let config=field(field(field(session,"audio"),"input"),"transcription")
+    assert json_text(config,"model")=="gpt-live-transcribe"
+    assert std.json.encode(field(config,"languages"))=="[\"he\",\"en\"]"
+    assert json_text(config,"delay")=="low"
+    assert json_text(config,"prompt").contains("Hebrew in Hebrew letters")
+    assert std.json.encode(field(config,"keywords")).contains("תפעיל דמו")
+    let p:Vec<SpeechPart>=[]
+    let other=parse_json("{\"type\":\"conversation.item.input_audio_transcription.completed\",\"item_id\":\"c\",\"transcript\":\"تفعيل ديمو.\"}")
+    assert speech_event(mut p,other)==speech_user("c","تفعيل ديمو.",true)
+}
+test "Direct speech suppresses silence, preserves onset and commits once after 720 ms" {
+    let g=SpeechGate {}
+    let quiet:[u8;1920]=[0;1920]
+    let sound:[u8;1920]=[0;1920]
+    for i in 0..960u64 {sound[i*2+1]=128}
+    for i in 0..16u64 { assert speech_packets(mut g,quiet).len()==0 }
+    assert speech_packets(mut g,sound).len()==0
+    let active=speech_packets(mut g,sound)
+    assert g.active && active.len()==12 && g.level==1.0
+    assert json_text(parse_json(active[11]),"type")=="input_audio_buffer.append"
+    assert json_text(parse_json(active[11]),"audio").len==2560
+    for i in 0..17u64 {assert speech_packets(mut g,quiet).len()==1}
+    let finish=speech_packets(mut g,quiet)
+    assert finish.len()==2 && finish[1]==SPEECH_COMMIT && !g.active
+    assert speech_packets(mut g,quiet).len()==0
+}
+test "Direct speech keeps interleaved Hebrew and English independent and never dispatches failed turns" {
+    let p:Vec<SpeechPart>=[]
+    let a=parse_json("{\"type\":\"conversation.item.input_audio_transcription.delta\",\"item_id\":\"a\",\"delta\":\"פתח\"}")
+    let b=parse_json("{\"type\":\"conversation.item.input_audio_transcription.delta\",\"item_id\":\"b\",\"delta\":\"Open\"}")
+    let more=parse_json("{\"type\":\"conversation.item.input_audio_transcription.delta\",\"item_id\":\"a\",\"delta\":\" מחשבון\"}")
+    assert speech_event(mut p,a)==speech_user("a","פתח",false)
+    assert speech_event(mut p,b)==speech_user("b","Open",false)
+    assert speech_event(mut p,more)==speech_user("a","פתח מחשבון",false)
+    let bad=parse_json("{\"type\":\"conversation.item.input_audio_transcription.failed\",\"item_id\":\"b\"}")
+    assert speech_event(mut p,bad)==speech_user("b","",true)
+    let good=parse_json("{\"type\":\"conversation.item.input_audio_transcription.completed\",\"item_id\":\"a\",\"transcript\":\"פתח מחשבון.\"}")
+    assert speech_event(mut p,good)==speech_user("a","פתח מחשבון.",true)
+    assert p.len()==0 && json_text(parse_json(SPEECH_SETUP),"type")=="session.update"
+}

@@ -4,6 +4,7 @@ pub fn main() fails { std.os.Errno, std.sys.IoError, love.Error } {
         let p = Mac.pool()
         assert qualify(Binding {})?
         let args = std.os.args()
+        if args.len()>=2 && args[0]=="--access-check" {access_check(args[1],if args.len()==3 {args[2]} else {""})?;Mac.drain(p);return}
         if args.len()==1 && args[0]=="--diagnose" { diagnose()?;Mac.drain(p);return }
         if args.len()==2 && args[0]=="--paint" { write_paint(args[1],"#048978",3,2)? }
         if args.len()==2 && args[0]=="--compare" { compare_art(args[1])? }
@@ -21,7 +22,8 @@ pub fn main() fails { std.os.Errno, std.sys.IoError, love.Error } {
         if args.len()>0 && args[0]=="--bench" { engine_bench()?; vision_bench()? }
         if args.len()>0 && args[0]=="--integration" { integration(dir)? }
         if args.len()==2 && args[0]=="--listen-check" { listen_check(dir,args[1])? }
-        if args.len()==2 && args[0]=="--voice-check" { voice_check(dir,args[1])? }
+        if args.len()==2 && args[0]=="--voice-check" {listen_fixture(dir,args[1],1)?}
+        if args.len()==2 && args[0]=="--rt-voice-check" {voice_check(dir,args[1])?}
         if args.len()>0 && args[0]=="--original" { upstream_check(dir)? }
         if args.len()>0 && args[0]=="--feedback" { feedback_check(dir)? }
         if args.len()>0 && args[0]=="--ui-check" { ui_check(dir)? }

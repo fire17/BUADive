@@ -1,0 +1,417 @@
+namespace dive
+
+// The caller owns the approval flow. No object survives one scan. Search
+// results are local, and a map never includes text values or result names.
+@derive(std.Json)
+struct AxPost { target:str, draft:str }
+@derive(std.Json)
+struct AxControl { role:str, id:str, label:str }
+
+struct AxPick { item:Option<Obj> = .None, hits:u64=0, role:str="", name:str="" }
+struct AxQuery {
+    tool:str, query:str, whatsapp:bool, keys:Obj, until:u64
+    count:u64=0, partial:bool=false, matches:Vec<str> = [], controls:Vec<AxControl> = [], size:u64=0
+    choice:AxPick=AxPick {}, header:AxPick=AxPick {}, selected:AxPick=AxPick {}
+    editor:AxPick=AxPick {}, send:AxPick=AxPick {}, duplicates:u64=0
+}
+fn ax_pick(mut hit:AxPick,item:Obj,role:str,name:str) needs {UI} {
+    hit.hits+=1
+    if hit.hits==1 {
+        hit.item=.Some(UI.hold(item))
+        hit.name=name.clone()
+        hit.role=role.clone()
+    }
+}
+fn ax_drop(hit:AxPick) needs {Desk} {
+    if hit.item is .Some(item) { Desk.release(item) }
+}
+fn ax_clean(value:str) -> str {
+    value.replace("\u{200e}","").replace("\u{200f}","").replace("\u{2066}","").replace("\u{2067}","").replace("\u{2068}","").replace("\u{2069}","").trim()
+}
+fn ax_plain(value:str,limit:u64) -> bool {
+    if value.is_empty() || value.len>limit { return false }
+    for i in 0..value.len { if value.byte(i)<32 || value.byte(i)==127 { return false } }
+    !value.contains("\u{2028}") && !value.contains("\u{2029}") && !value.contains("\u{202e}")
+}
+fn ax_result_title(value:str) -> str {
+    let text=ax_clean(value)
+    if !ax_plain(text,200) { return "" }
+    // Preserve commas in a display name. Only remove a real count suffix.
+    for suffix in [" unread message"," unread messages"," הודעות שלא נקראו"] {
+        if !text.ends_with(suffix) { continue }
+        let head=text[0..text.len-suffix.len].trim()
+        let k=head.rfind(",") ?? return text
+        if (std.text.parse_u64(head[k+1..head.len].trim()) ?? 0)>0 { return head[0..k].trim() }
+    }
+    text
+}
+fn ax_matches(name:str,query:str) -> bool {
+    !query.trim().is_empty() && std.text.ascii_lower_str(name).contains(std.text.ascii_lower_str(query))
+}
+fn ax_hidden(id:str) -> bool {
+    let s=std.text.ascii_lower_str(id)
+    s.contains("chatmessages") || s.contains("messagehistory") || s.contains("messagelist") ||
+    s.contains("messagestable") || s.contains("conversationhistory") || s.contains("transcript")
+}
+fn ax_results_container(role:str,id:str) -> bool {
+    if role=="AXButton" || role=="AXStaticText" || role=="AXCell" || role=="AXRow" { return false }
+    role=="AXTable" || role=="AXOutline" || role=="AXList" || ax_result_list(id)
+}
+fn ax_result_list(id:str) -> bool {
+    let s=std.text.ascii_lower_str(id)
+    s.contains("chatlist") || s.contains("searchresult") || s.contains("contactlist") || s.contains("conversationlist")
+}
+fn ax_send_title(title:str,id:str) -> bool {
+    let t=std.text.ascii_lower_str(title)
+    let key=std.text.ascii_lower_str(id)
+    t=="send" || t=="send message" || t=="שלח" || t=="שליחת הודעה" || key=="chatbar_sendbutton" || key=="chatbar_sendmessagebutton"
+}
+fn ax_protected(title:str,id:str) -> bool {
+    let v=std.text.ascii_lower_str("$title $id")
+    v.contains("send") || v.contains("שלח") || v.contains("שליחת") || v.contains("voice") || v.contains("record") || v.contains("הקלט")
+}
+fn ax_search_field(role:str,sub:str,id:str,title:str) -> bool {
+    if sub=="AXSearchField" || id=="TokenizedSearchBar_TextView" || role=="AXSearchField" { return true }
+    if role!="AXTextField" && role!="AXTextArea" && role!="AXComboBox" { return false }
+    let name=std.text.ascii_lower_str(title)
+    name=="search" || name.starts_with("search ") || name=="חיפוש" || name=="חפש" || std.text.ascii_lower_str(id).contains("search")
+}
+fn ax_composer(role:str,id:str,title:str) -> bool {
+    if role!="AXTextArea" && role!="AXTextField" { return false }
+    let name=std.text.ascii_lower_str(title)
+    id=="ChatBar_ComposerTextView" || name=="compose message" || name=="type a message" || name=="message" || name=="כתיבת הודעה" || name=="הקלדת הודעה"
+}
+fn ax_heading(role:str,id:str) -> bool {
+    let key=std.text.ascii_lower_str(id)
+    role=="AXHeading" || key=="navigationbar_headerviewbutton" || key=="conversationtitle" || key=="chattitle" || key=="chatheader"
+}
+fn ax_result_name(item:Obj) -> str needs {Desk,Mac} {
+    let name=ax_text(item,"AXDescription")
+    if name.is_empty() { name=ax_text(item,"AXTitle") }
+    ax_result_title(name)
+}
+fn ax_accessible(item:Obj,field:bool) -> str needs {Desk,Mac} {
+    let name=ax_text(item,"AXTitle")
+    if name.is_empty() { name=ax_text(item,"AXDescription") }
+    if name.is_empty() && field { name=ax_text(item,"AXPlaceholderValue") }
+    ax_clean(name)
+}
+
+fn ax_meta(items:Obj,index:u64) -> str needs {Desk,Mac} {
+    let value=Desk.at(items,index)
+    if Desk.typeOf(value)==Desk.stringId() { unpack(value) } else { "" }
+}
+fn ax_flag(items:Obj,index:u64,otherwise:bool) -> bool needs {Desk} {
+    let value=Desk.at(items,index)
+    if Desk.typeOf(value)==Desk.boolId() { Desk.boolean(value) } else { otherwise }
+}
+fn ax_children(item:Obj) -> Option<Obj> needs {Desk,Mac} {
+    if attr(item,"AXVisibleChildren") is .Some(items) {
+        if Desk.typeOf(items)==Desk.arrayId() { return .Some(items) }
+        Desk.release(items)
+    }
+    attr(item,"AXChildren")
+}
+fn ax_record(mut s:AxQuery,item:Obj,role:str,name:str,selected:bool) needs {UI} {
+    if name.is_empty() { return }
+    if selected { ax_pick(mut s.selected,item,role,name) }
+    if name==s.query {
+        s.duplicates+=1
+        if s.tool=="ui_select" { ax_pick(mut s.choice,item,role,name) }
+    }
+    if s.tool=="ui_matches" && ax_matches(name,s.query) {
+        if s.matches.len()>=12 || s.size+name.len>1250 { s.partial=true;return }
+        s.matches.push(name.clone())
+        s.size+=name.len
+    }
+}
+fn ax_inspect(mut s:AxQuery,item:Obj,role:str,sub:str,id:str) needs {Desk,Mac,UI} {
+    let field=role=="AXTextArea" || role=="AXTextField" || role=="AXSearchField" || role=="AXComboBox" || id=="TokenizedSearchBar_TextView"
+    let button=role=="AXButton" || role=="AXMenuButton" || role=="AXPopUpButton"
+    if ax_heading(role,id) {
+        if s.tool!="ui_map" && s.tool!="ui_matches" && (!s.whatsapp || id=="NavigationBar_HeaderViewButton") {
+            ax_pick(mut s.header,item,role,ax_result_name(item))
+        }
+        return
+    }
+    if !field && !button { return }
+    if s.tool=="ui_matches" || s.tool=="ui_select" || s.tool=="ui_verify" { return }
+    if s.whatsapp && s.tool=="ui_map" && !id.starts_with("NavigationBar_") &&
+       !id.starts_with("ChatBar_") && !id.starts_with("TokenizedSearchBar_") { return }
+    let title=ax_accessible(item,field)
+    if s.tool=="ui_map" {
+        if s.controls.len()>=40 || s.size>2500 { return }
+        let name=if ax_plain(title,65) { title.clone() } else { "" }
+        let safe_id=if ax_plain(id,85) { id.clone() } else { "" }
+        s.size+=name.len+safe_id.len+role.len
+        s.controls.push(AxControl {role:role.clone(),id:safe_id,label:name})
+        return
+    }
+    if field {
+        let search=ax_search_field(role,sub,id,title)
+        if s.tool=="ui_search" && search {
+            ax_pick(mut s.choice,item,role,title)
+        } else if s.tool=="ui_focus" && (title==s.query || id==s.query) {
+            ax_pick(mut s.choice,item,role,title)
+        } else if !search && ax_composer(role,id,title) && (!s.whatsapp || id=="ChatBar_ComposerTextView") {
+            ax_pick(mut s.editor,item,role,title)
+        }
+    } else if button {
+        if s.tool=="ui_press" && (title==s.query || id==s.query) && !ax_protected(title,id) {
+            ax_pick(mut s.choice,item,role,title)
+        }
+        if s.tool=="ui_send" && ax_send_title(title,id) && (!s.whatsapp || id.starts_with("ChatBar_")) &&
+           !std.text.ascii_lower_str(id).contains("voice") && !std.text.ascii_lower_str(id).contains("record") {
+            ax_pick(mut s.send,item,role,title)
+        }
+    }
+}
+fn ax_walk(mut s:AxQuery,item:Obj,depth:u64,list:bool) needs {Desk,Mac,UI,std.sys.Clock} {
+    if s.partial { return }
+    if s.count>=480 || depth>20 || now()>s.until { s.partial=true;return }
+    s.count+=1
+    let pointer=0u64
+    if Desk.batch(item,s.keys,0,mut pointer)!=0 || pointer==0 { s.partial=true;return }
+    let info=Obj {raw:pointer}
+    defer Desk.release(info)
+    if Desk.count(info)!=7 { s.partial=true;return }
+    let role=ax_meta(info,0)
+    let sub=ax_meta(info,1)
+    let id=ax_meta(info,2)
+    if sub=="AXSecureTextField" || ax_hidden(id) || ax_flag(info,3,false) || !ax_flag(info,4,true) { return }
+    let enabled=ax_flag(info,5,true)
+    let selected=ax_flag(info,6,false)
+    let rows=ax_results_container(role,id)
+    let query=s.tool=="ui_matches" || s.tool=="ui_select" || s.tool=="ui_verify" || s.tool=="ui_compose" || s.tool=="ui_send" || s.tool=="ui_sent"
+    if rows && (!query || (s.whatsapp && !ax_result_list(id) && !list)) { return }
+    if list && !rows && (role=="AXButton" || role=="AXRow" || role=="AXCell" || role=="AXGroup" || role=="AXStaticText") {
+        if enabled && (!s.whatsapp || role=="AXButton" || role=="AXStaticText") {
+            let name=ax_result_name(item)
+            if !name.is_empty() {
+                ax_record(mut s,item,role,name,selected)
+                return
+            }
+        }
+        if role=="AXButton" || role=="AXStaticText" { return }
+    } else if !list && enabled {
+        ax_inspect(mut s,item,role,sub,id)
+    }
+    if role=="AXStaticText" || role=="AXButton" || role=="AXTextField" || role=="AXTextArea" || role=="AXImage" || role=="AXLink" { return }
+    let .Some(items)=ax_children(item) else { return }
+    defer Desk.release(items)
+    if Desk.typeOf(items)!=Desk.arrayId() { return }
+    for i in 0..Desk.count(items) {
+        if s.partial { break }
+        ax_walk(mut s,Desk.at(items,i),depth+1,list || rows)
+    }
+}
+
+// Read only the specifically located editor, never the value of a row,
+// its preview, a secure field or a neighbouring text control. A failed or
+// oversized read is distinct from an empty field.
+fn ax_value(item:Obj) -> Option<str> needs {Desk,Mac,UI} {
+    let .Some(raw)=attr(item,"AXValue") else { return .None }
+    defer Desk.release(raw)
+    if Desk.typeOf(raw)!=Desk.stringId() || UI.bytes(raw,4)>4096 { return .None }
+    let text=unpack(raw)
+    if text.len!=UI.bytes(raw,4) { return .None }
+    .Some(text)
+}
+fn ax_same(root:Obj,key:str,item:Obj) -> bool needs {Desk,Mac} {
+    let .Some(focused)=attr(root,key) else { return false }
+    defer Desk.release(focused)
+    Desk.equal(focused,item)
+}
+fn ax_mark(item:Obj,property:str) -> bool needs {Desk,Mac} {
+    Desk.set(item,ns(property),Desk.flag(Desk.numbers(),true))==0
+}
+fn ax_title_ok(s:AxQuery) -> str {
+    if s.duplicates>1 || s.header.hits>1 || s.selected.hits>1 { return "Blocked · Ambiguous recipient" }
+    if s.header.hits==1 {
+        if s.header.name!=s.query { return "Pending · Waiting for the requested header" }
+        if s.selected.hits==1 && s.selected.name!=s.query { return "Blocked · Header and selection disagree" }
+        return ""
+    }
+    if !s.whatsapp && s.selected.hits==1 && s.selected.name==s.query { return "" }
+    "Pending · No verified conversation title yet"
+}
+// Only an unsupported direct write can fall back to keyboard events. The
+// single Unicode event pair is directed to the verified process, never the
+// global input stream. Do not replay uncertain writes.
+fn ax_enter(root:Obj,win:Obj,item:Obj,pid:i32,text:str) -> str needs {Desk,Mac,UI,std.sys.Clock} {
+    if !ax_same(root,"AXFocusedUIElement",item) { let _=ax_mark(item,"AXFocused") }
+    let value=ns(text)
+    let n=Desk.length(value)
+    if n>256 { return "Blocked · Text too long for focused input" }
+    let chars:[u16;256]=[0;256]
+    Desk.getChars(value,mut chars,Span {start:0,length:n})
+    let .Some(down)=Desk.key(0,0,true) else { return "Blocked · Input unavailable" }
+    defer Desk.release(down)
+    let .Some(up)=Desk.key(0,0,false) else { return "Blocked · Input unavailable" }
+    defer Desk.release(up)
+    Desk.unicode(down,n,chars)
+    Desk.unicode(up,n,chars)
+    if ax_value(item)!=.Some("") || !ax_same(root,"AXFocusedWindow",win) || !ax_same(root,"AXFocusedUIElement",item) {
+        return "Blocked · No verified empty focused field"
+    }
+    Desk.post(pid,down)
+    Desk.post(pid,up)
+    for i in 0..4u64 {
+        std.sys.Clock.sleep(std.time.millis(8))
+        if ax_value(item)==.Some(text.clone()) { return "OK · Text verified" }
+    }
+    "Blocked · Text entry unconfirmed, inspect the field"
+}
+fn ax_write(root:Obj,win:Obj,item:Obj,pid:i32,text:str,search:bool) -> str needs {Desk,Mac,UI,std.sys.Clock} {
+    let .Some(before)=ax_value(item) else { return "Blocked · Cannot read the field safely" }
+    if text==before { return "OK · Text already verified" }
+    if !search && !before.is_empty() { return "Blocked · Composer is not empty" }
+    let result=Desk.set(item,ns("AXValue"),ns(text))
+    if (result== -25205 || result== -25208) && before.is_empty() { return ax_enter(root,win,item,pid,text) }
+    if result!=0 { return "Blocked · This field does not support direct entry" }
+    if ax_value(item)==.Some(text.clone()) { return "OK · Text verified" }
+    "Pending · Waiting for the exact field value"
+}
+fn ax_effect(s:AxQuery,root:Obj,win:Obj,pid:i32,draft:str) -> str needs {Desk,Mac,UI,std.sys.Clock} {
+    if s.tool=="ui_map" { return std.json.encode(s.controls) }
+    if s.partial { return "Blocked · Incomplete accessibility scan" }
+    if s.tool=="ui_matches" { return std.json.encode(s.matches) }
+    if !ax_same(root,"AXFocusedWindow",win) { return "Blocked · Focused window changed" }
+    if s.tool=="ui_verify" || s.tool=="ui_send" || s.tool=="ui_sent" || s.tool=="ui_compose" {
+        let problem=ax_title_ok(s)
+        if !problem.is_empty() {
+            if s.tool=="ui_send" { return "Blocked · Check the recipient again" }
+            return problem
+        }
+        if s.tool=="ui_verify" { return "OK · Conversation verified" }
+    }
+    if s.tool=="ui_check" || s.tool=="ui_draft" || s.tool=="ui_compose" || s.tool=="ui_send" || s.tool=="ui_sent" {
+        if s.editor.hits>1 { return "Blocked · Ambiguous composer" }
+        let .Some(editor)=s.editor.item else {
+            if s.tool=="ui_send" { return "Blocked · Missing composer" }
+            return "Pending · Waiting for the composer"
+        }
+        if s.tool=="ui_compose" || s.tool=="ui_draft" {
+            if s.tool=="ui_compose" && s.header.item is .Some(header) && ax_result_name(header)!=s.query {
+                return "Blocked · Recipient changed"
+            }
+            return ax_write(root,win,editor,pid,draft,false)
+        }
+        let .Some(actual)=ax_value(editor) else { return "Blocked · Cannot verify the draft" }
+        if s.tool=="ui_sent" {
+            if actual.is_empty() { return "OK · Composer cleared" }
+            if actual==draft { return "Pending · Waiting for the composer to clear" }
+            return "Blocked · Composer changed"
+        }
+        if actual!=draft { return "Blocked · Draft does not match" }
+        if s.tool=="ui_check" { return "OK · Draft verified" }
+        if s.send.hits!=1 { return "Blocked · Need one visible Send button" }
+        let .Some(button)=s.send.item else { return "Blocked · No Send button" }
+        let .Some(header)=s.header.item else { return "Blocked · No conversation header" }
+        if ax_result_name(header)!=s.query || ax_value(editor)!=.Some(draft.clone()) || !ax_same(root,"AXFocusedWindow",win) {
+            return "Blocked · Destination or draft changed"
+        }
+        if Desk.press(button,ns("AXPress"))!=0 { return "Blocked · Send unconfirmed, do not retry" }
+        return "Pending · Send pressed, verify composer"
+    }
+    if s.choice.hits>1 { return "Blocked · Ambiguous match" }
+    let .Some(item)=s.choice.item else { return "Pending · No exact visible match yet" }
+    if s.tool=="ui_select" {
+        if ax_result_name(item)!=s.query { return "Blocked · Result changed" }
+        if s.choice.role=="AXStaticText" {
+            if s.header.hits==1 && s.header.name==s.query { return "OK · Already selected" }
+            return "Blocked · Result is not actionable"
+        }
+        let code=Desk.press(item,ns("AXPress"))
+        if code==0 { return "OK · Selection requested" }
+        if code== -25206 && s.choice.role=="AXRow" && ax_mark(item,"AXSelected") { return "OK · Row selected" }
+        return "Blocked · Cannot select the result"
+    }
+    if s.tool=="ui_press" {
+        if Desk.press(item,ns("AXPress"))==0 { return "OK · Button pressed" }
+        return "Blocked · Button unavailable"
+    }
+    if s.tool=="ui_focus" {
+        if !ax_same(root,"AXFocusedUIElement",item) && !ax_mark(item,"AXFocused") { return "Blocked · Cannot focus field" }
+        if ax_same(root,"AXFocusedUIElement",item) { return "OK · Field focused" }
+        return "Pending · Waiting for focus"
+    }
+    if s.tool=="ui_search" {
+        if s.choice.role=="AXStaticText" {
+            if Desk.press(item,ns("AXPress"))==0 || ax_mark(item,"AXFocused") { return "Pending · Activating search" }
+            return "Blocked · Search control unavailable"
+        }
+        if !ax_same(root,"AXFocusedUIElement",item) { let _=ax_mark(item,"AXFocused") }
+        return ax_write(root,win,item,pid,s.query,true)
+    }
+    "Blocked · Unsupported interaction"
+}
+fn ax_dispatch(dest:MacState,a:Action) -> str needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    let target=ax_clean(a.arg)
+    let draft=a.arg.clone()
+    if a.tool=="ui_compose" || a.tool=="ui_send" || a.tool=="ui_sent" {
+        let payload=std.json.decode<AxPost>(a.arg) ?? return "Blocked · Missing recipient and draft"
+        target=ax_clean(payload.target)
+        draft=payload.draft.clone()
+    }
+    if a.tool=="ui_draft" || a.tool=="ui_check" || a.tool=="ui_compose" || a.tool=="ui_send" || a.tool=="ui_sent" {
+        if !ax_plain(draft,2048) || draft.trim().is_empty() { return "Blocked · Invalid draft" }
+    }
+    if a.tool!="ui_map" && a.tool!="ui_draft" && a.tool!="ui_check" && !ax_plain(target,200) { return "Blocked · Invalid field or result" }
+    if a.tool=="ui_press" && ax_protected(target,"") { return "Blocked · Protected action" }
+    if !Desk.trusted() { return "Blocked · Accessibility permission required" }
+    let .Some(app)=running(dest.name) else { return "Blocked · Target is no longer running" }
+    if dest.pid<=0 || Desk.pid(app)!=dest.pid { return "Blocked · Target changed" }
+    let root=Desk.application(dest.pid)
+    defer Desk.release(root)
+    let _=Desk.limit(root,0.05)
+    let .Some(win)=attr(root,"AXFocusedWindow") else {
+        if a.tool=="ui_send" { return "Blocked · No focused window" }
+        return "Pending · Waiting for a focused window"
+    }
+    defer Desk.release(win)
+    let keys=Mac.auto(UI.create(IO.array()))
+    for key in ["AXRole","AXSubrole","AXIdentifier","AXHidden","AXVisible","AXEnabled","AXSelected"] { IO.append(keys,ns(key)) }
+    let s=AxQuery {tool:a.tool.clone(),query:target.clone(),whatsapp:dest.name=="WhatsApp",keys,until:now()+480000}
+    ax_walk(mut s,win,0,false)
+    let result=ax_effect(s,root,win,dest.pid,draft)
+    ax_drop(s.choice)
+    ax_drop(s.selected)
+    ax_drop(s.header)
+    ax_drop(s.editor)
+    ax_drop(s.send)
+    result
+}
+fn ax_action(dest:MacState,a:Action) -> str needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    ax_dispatch(dest,a)
+}
+
+test "AX result names preserve identities and suppress counts and previews" {
+    assert ax_result_title("\u{200e}Sample 💛, \u{200e}13 unread messages")=="Sample 💛"
+    assert ax_result_title("Park, Jen")=="Park, Jen"
+    assert ax_result_title("First\nPrivate preview")==""
+    assert ax_matches("Sample 💛","sam") && !ax_matches("Marker","sam")
+    assert !ax_matches("Nobody","")
+    assert ax_hidden("ChatMessagesTableView")
+    assert ax_results_container("AXGroup","ChatListView_TableView")
+    assert !ax_results_container("AXButton","ChatListView_Button")
+    assert !ax_plain("A\nB",256) && !ax_plain("A\rB",256)
+    assert !ax_plain("x\u{2028}y",256) && !ax_plain("x\u{202e}y",256)
+}
+test "AX excludes voice buttons, secure inputs and duplicate destinations" {
+    assert !ax_send_title("Voice message","ChatBar_VoiceMessageButton")
+    assert ax_protected("Send","") && ax_protected("","ChatBar_VoiceMessageButton")
+    assert ax_send_title("Send","ChatBar_SendMessageButton")
+    assert ax_search_field("AXStaticText","","TokenizedSearchBar_TextView","Search")
+    assert ax_composer("AXTextArea","ChatBar_ComposerTextView","Compose message")
+    assert !ax_composer("AXButton","ChatBar_VoiceMessageButton","Message")
+    let s=AxQuery {tool:"ui_verify",query:"Sample 💛",keys:Obj {raw:0},until:0,whatsapp:true}
+    s.selected=AxPick {hits:1,name:"Sample 💛"}
+    assert !ax_title_ok(s).is_empty()
+    s.header=AxPick {hits:1,name:"Sample"}
+    assert !ax_title_ok(s).is_empty()
+    s.header.name="Sample 💛"
+    assert ax_title_ok(s).is_empty()
+    s.duplicates=2
+    assert ax_title_ok(s).starts_with("Blocked")
+}

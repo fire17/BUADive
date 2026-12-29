@@ -1,7 +1,16 @@
 namespace dive
 
-// The installed RealTalk engine owns its own authentication, voice and network.
-// The Love side knows only the published v1 line protocol.
+// Both adapters produce a proposal. Only the parent can authorize actions.
+fn live_provider(b:Binding)->bool { b.provider=="OpenAI" || b.provider=="RealTalk" }
+fn direct_start(model:str,dir:str,text:str,frame:bool)->Option<Child> needs {IO,UI,Mac,std.sys.Clock} {
+    let .Some(c)=spawn("DiveLink",["--model",model.clone()],dir) else {return .None}
+    c.direct=true
+    c.frame=frame
+    c.phase=11
+    c.prompt=text.clone()
+    c.status="OpenAI · connecting"
+    .Some(c)
+}
 const REALTIME: str = "gpt-realtime-2.1"
 
 fn rt_profile(b: Binding) -> str {
@@ -11,6 +20,7 @@ fn rt_profile(b: Binding) -> str {
 }
 
 fn rt_start(b: Binding, dir: str, text: str) -> Option<Child> needs { IO, UI, Mac, std.sys.Clock, std.sys.Fs } {
+    if b.provider=="OpenAI" {return direct_start(b.model,dir,text,false)}
     let rt = locate("realtalk")
     if rt.is_empty() || !b.model.starts_with("gpt-realtime") { return .None }
     let path = "$dir/planner.json"
@@ -33,6 +43,11 @@ fn rt_turn(mut c: Child, text: str) -> bool needs { IO, std.sys.Clock } {
     c.status = "RealTalk · planning"
     c.started = std.sys.Clock.now()
     c.answer = ""
+    if c.direct {
+        c.status="OpenAI · planning"
+        let original=c.prompt==fixture_input()
+        return send(c,"{\"id\":${c.calls},\"task\":${q(text)},\"frame\":${std.json.encode(c.frame)},\"fixture\":${std.json.encode(original)}}\n")
+    }
     let prefix=if c.frame { "[frame] " } else { "" }
     let msg = "${prefix}New independent request_id ${c.calls}. Use propose now. $text"
     send(c,"{\"do\":\"type\",\"text\":${q(msg)}}\n")
@@ -41,6 +56,21 @@ fn rt_turn(mut c: Child, text: str) -> bool needs { IO, std.sys.Clock } {
 fn rt_line(mut c: Child, row: std.json.Value) -> str needs { IO, std.sys.Clock } {
     let kind = string(row,"is")
     let mode = string(row,"mode")
+    if c.direct {
+        if kind=="problem" {return "OpenAI · ${string(row,"text")}"}
+        if kind=="ready" && mode=="direct" && c.phase==11 {
+            let task=c.prompt.clone()
+            if !rt_turn(mut c,task) {return "Model disconnected"}
+            return ""
+        }
+        if kind=="plan" && c.phase==12 && member(row,"id").as_u64()==.Some(c.calls) {
+            c.answer="{\"steps\":${std.json.encode(member(row,"steps"))}}"
+            c.phase=14
+            c.status="OpenAI · proposed"
+            return "ready"
+        }
+        return "Unexpected model event"
+    }
     if c.phase == 13 && kind == "reply" && member(row,"done") is .Bool {value} && value { c.phase = 14; return "" }
     if kind == "problem" { return "RealTalk: ${string(row,"text")}" }
     if kind == "ready" && mode == "off" && c.phase == 10 {
@@ -92,7 +122,7 @@ fn lines(mut c: Child) -> Vec<str> {
 
 fn rt_poll(mut c: Child) -> str needs { IO, std.sys.Clock } {
     let more = collect(mut c)
-    if c.buffer.len() > 131072 { return "Oversized RealTalk frame" }
+    if c.buffer.len() > 131072 { return "Oversized model frame" }
     let ready=false
     for line in lines(mut c) {
         let outcome = rt_line(mut c,decoded(line))
@@ -100,6 +130,6 @@ fn rt_poll(mut c: Child) -> str needs { IO, std.sys.Clock } {
         else if !outcome.is_empty() { return outcome }
     }
     if ready { return "ready" }
-    if !more && !IO.running(c.task) { return "RealTalk exited" }
+    if !more && !IO.running(c.task) { return "Model session ended" }
     ""
 }

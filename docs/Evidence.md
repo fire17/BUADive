@@ -30,9 +30,18 @@ The [voice setup](https://github.com/AliSharjeell/BUADive/blob/27cbdc7308e19c7ef
 | Codex | `gpt-6.3-astra` | 3,930 | 7,337 |
 | Antigravity | `gemini-4-neon` | 4,451 | 8,359 |
 
-## Replacement contract
+## Direct OpenAI path in 0.6
 
-The new default is **RealTalk 1.18 / gpt-realtime-2.1 / low**. RealTalk handles its own login. Voice input and action planning are separate. Normal RealTalk conversation uses `gpt-4o-mini-transcribe` for input transcription in the inspected setup. The app's Dictate mode uses the engine's dedicated `gpt-live-transcribe` path. No personal profile or key is bundled.
+The default Love [helper](../link/main.blood) uses macOS WebSockets, PortAudio for explicit microphone capture and an independent planner connection. The active models are `gpt-realtime-2.1` at low effort and `gpt-live-transcribe` in bilingual dictation mode. Explicit adapter selection is required to launch RealTalk. No real microphone was used for these checks.
+
+- The [three original runs](direct-plans.txt) took 2.31, 1.91 and 1.26 seconds including validation of the structured proposal at the driver. All three batches executed against the Studio fixture. The [feedback check](direct-feedback.txt) rejected a speculative click after inspection and used the exact label on the second turn.
+- A synthetic Hebrew two-command session opened Activity and initiated the house demo. The packaged app generated a drawing, Sculta render, comparison, five paragraphs, DOCX and PDF through the direct provider. The elapsed time from Brief to Ready was 7.66 seconds for that run. The two commands, startup and microphone connection precede the Brief event.
+- The read-only accessibility probe counted visible matches in WhatsApp from an authorized development context. The Finder-launched bundle required a separate Accessibility grant. Message submission was simulated with synthetic receipts. No live delivery test was run.
+- `--access-check WhatsApp` returns a control count. An optional query counts visible results without sharing names or opening a chat. `--listen-check FILE` tests two phrases in a supplied raw 24 kHz mono PCM sample.
+
+## Earlier RealTalk adapter baseline
+
+The earlier release used **RealTalk 1.18 / gpt-realtime-2.1 / low**. RealTalk handles its own login. Voice input and action planning are separate. Normal RealTalk conversation uses `gpt-4o-mini-transcribe` for input transcription in the inspected setup. The app's Dictate mode uses the engine's dedicated `gpt-live-transcribe` path. No personal profile or key is bundled.
 
 The [fixture](../dive/compat.blood) keeps the goal, UI inventory and tool names in the [original latency test](https://github.com/AliSharjeell/BUADive/blob/27cbdc7308e19c7efa09ddf970c5524a9607c167/crates/buadive-providers/tests/latency.rs). The provider protocol changes from ACP to RealTalk's v1 JSON lines. The adapter supplies the task in a numbered request, asks for a single `propose` call and omits the optional thought field. It matches request and tool identities, acknowledges receipt with `executed=false` and validates the batch before dispatch. Text-only replies fail. Ordinary requests use a smaller `tool` / `arg` schema. A separate gate checks allowed actions per target.
 
@@ -58,6 +67,7 @@ In the [two-turn check](feedback.txt), RealTalk predicted a click on `7` in the 
 
 | Selection | Adapter | Evidence on this machine |
 | --- | --- | --- |
+| OpenAI | Direct DiveLink WebSocket | Connected planning, vision and synthetic dictation |
 | RealTalk | `realtalk engine --profile` | Connected planning and file-fed dictation |
 | Local | In-process grammar and XO | Unit, integration and UI checks |
 | Ollama | `127.0.0.1:11434/api/generate` | Connected calculator planning with `qwen3:0.6b` |
@@ -69,7 +79,7 @@ In the [two-turn check](feedback.txt), RealTalk predicted a click on `7` in the 
 
 ## Reproduce the service checks
 
-Use the executable built in the [quick start](../README.md). These checks opt in to provider calls and may consume quota. The RealTalk checks require its authenticated CLI v1.18 on the host. The planner looks in common binary directories including `~/.local/bin` and `/opt/homebrew/bin`.
+Use the executable built in the [quick start](../README.md). These checks opt in to provider calls and may consume quota. Only the explicit `--rt` and `--rt-voice-check` checks require its authenticated CLI v1.18 on the host. The planner looks in common binary directories including `~/.local/bin` and `/opt/homebrew/bin`.
 
 | Option | Scope |
 | --- | --- |
@@ -95,7 +105,7 @@ The median p50 fell by **38.1%** for this component. [A second seven-pair series
 
 [Benchmark implementation](../dive/checks.blood) and `--bench` use 96×54 BGRA, initialized with `(i*31+i/7)%256` using integer division. Keep the original frame as baseline. In each of 21 groups of 500 frames invert one byte at `((group*500+frame)*137)%20736` on the evolving input. Add the dirty mask, changed tile count and each of global, edge and peak MAD multiplied by 100 and truncated. Drop the first group for timing. Sort the other 20 per-frame averages and take entries 10 and 19. Studio's independent microbenchmark measures a local five-operation batch with 100 warmups followed by 10,000 samples. It excludes rendering, OS input and model calls.
 
-## Voice-first build on macOS
+## Earlier voice-first build on macOS
 
 The main window starts with its microphone off. The Activity window holds all planner and inspection controls. RealTalk 1.18 reads keyboard preferences from REALTALK_MAIN. Dive gives dictation its own temporary settings with caps_gate and wake_word disabled. Silent workers have a separate file microphone and a simulated light. This does not configure other running copies of RealTalk.
 

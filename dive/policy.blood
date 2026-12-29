@@ -41,7 +41,8 @@ fn wrong_destination(goal:str,p:Plan) -> bool {
 fn needs_review(a:Action,goal:str) -> bool {
     match a.tool {
         "open_app" | "open_folder" | "inspect_ui" | "list_apps" | "list_files" |
-        "wait" | "done" | "scroll" => false,
+        "wait" | "done" | "scroll" | "ui_map" | "ui_focus" => false,
+        "ui_search" => !std.text.ascii_lower_str(goal).contains(std.text.ascii_lower_str(a.arg)),
         "open_url" | "search" => command(goal)!=a,
         _ => true
     }

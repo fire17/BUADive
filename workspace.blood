@@ -1,1 +1,1 @@
-Workspace { members: ["vendor/love", "vendor/flow", "dive"] }
+Workspace { members: ["vendor/love", "vendor/flow", "dive", "vendor/objc", "link"] }

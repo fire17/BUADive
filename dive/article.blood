@@ -22,7 +22,7 @@ fn article(folder:str,p:Plan,image:str) needs {std.sys.Fs} fails {std.sys.IoErro
         }
         page.push("<text x='157' y='${y+36*n}' font-size='26'>${xml(line)}</text>")
     }
-    page.push("<path stroke='#008670' d='M78 1600h1044'/><text x='78' y='1637' font-size='20'>RealTalk    /    Paint + Sculta + Excalidraw</text></g>")
+    page.push("<path stroke='#008670' d='M78 1600h1044'/><text x='78' y='1637' font-size='20'>BUA Dive    /    Paint + Sculta + Excalidraw</text></g>")
     std.sys.write_text("$folder/Agents.md",md)?
     std.sys.write_text("$folder/Agents.svg",sheet(1200,1697,page))?
 }

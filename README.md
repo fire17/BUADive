@@ -6,7 +6,11 @@ A native macOS desktop agent built with [Love](https://github.com/fire17/Love/bl
 
 ## Start
 
-Launch **BUA Dive Love** and type in the focused command field. Press **Return** or click **Send**. For speech, click **Start voice**. English and Hebrew commands use the same dispatcher. Typing, spaces and Return leave the mic alone. Your Mac may ask for microphone access. The default target is the Mac. The separate dictation profile disables the keyboard gate. Dive leaves Caps Lock and standalone RealTalk settings alone.
+Launch **BUA Dive Love** and type in the focused command field. Press **Return** or click **Send**. For speech, click **Start voice**. English and Hebrew commands use the same dispatcher. Typing, spaces and Return leave the mic alone. Your Mac may ask for microphone access. The default target is the Mac. Direct dictation starts only on request. Dive leaves Caps Lock and standalone RealTalk settings alone.
+
+**OpenAI** is the default. DiveLink connects directly to `gpt-realtime-2.1` at low effort for plans and images, and `gpt-live-transcribe` for dictation. It uses `OPENAI_API_KEY` if provided, otherwise the existing local Codex login, read only. The login is never bundled. It must be current and entitled to the requested models. The helper cannot refresh it. Model requests may consume quota. A warm connection serializes independent proposals. The app adds the last verified target name to Mac tasks.
+
+Use `Use mini` to try `gpt-realtime-2.1-mini`. `Use RealTalk` switches to an installed RealTalk 1.18 adapter. `Use direct` restores the standard direct model. When you change speech adapters during dictation the mic reconnects. A running project or game keeps its original model. Restarting Dive selects direct mode.
 
 | English | Hebrew | What happens |
 | --- | --- | --- |
@@ -14,7 +18,11 @@ Launch **BUA Dive Love** and type in the focused command field. Press **Return**
 | Show logs | הצג לוגים | Open the private local diagnostics folder |
 | Open Calculator | פתח מחשבון | Launch a recognized local app directly |
 | Show activity | תראה לי מה קורה | Open the independent Activity window. ⌘I toggles it |
-| Start the demo | תפעיל דמו | Create a project in Downloads and review generated artwork with RealTalk |
+| Open Accessibility | פתח נגישות | Open macOS settings for control of other apps |
+| Find contact Dana | חפש את דנה | Match names locally in WhatsApp |
+| Send Dana saying Hello | שלח לדנה הודעה שלום | Preview a message in Dive |
+| Send now | שלח עכשיו | Commit the current reviewed preview |
+| Start the demo | תפעיל דמו | Create a project in Downloads and review generated artwork with the active model |
 | Open PDF | פתח מסמך | Open the most recent illustrated PDF |
 | Look at my screen | תסתכל על המסך | Preview the main display locally. macOS may require Screen Recording access |
 | Share frame | שתף תמונה | Send only the pending image for a description |
@@ -26,6 +34,14 @@ Launch **BUA Dive Love** and type in the focused command field. Press **Return**
 | Stop | עצור | End the task and listening. Esc works while Dive has focus |
 
 **Activity** holds the controls, provider selection, live events, Love paths and model comparison. Close it to keep working by voice or text. **Trace** keeps 240 recent events. **Inside** shows stored values. Events may contain private data.
+
+### Mac control
+
+Opening an application is local. Additional exact single application names are resolved in /Applications and the system Applications and Utilities folders. The dispatcher checks the bundle, executable and running process. Some apps and pseudonyms are unsupported.
+
+To control fields, enable **BUA Dive Love** in System Settings → Privacy & Security → Accessibility. Finder-launched apps have their own permissions. If a signed build is replaced, macOS may require you to reselect the app. A blocked contact lookup will show **Open Accessibility**. Repeat the command after granting access.
+
+Try `Open WhatsApp` and then `Find contact Dana`. Or enter `Send Dana saying Hello`. The app checks visible names first and can attempt in-app search. Choose a number when there are several results. The draft stays inside Dive for review. `Send now` requires a current preview in that process. It selects the exact row, checks the header, verifies the text, presses Send once and checks that the composer cleared. A cleared composer indicates submission only. No delivery receipt is inferred. Unreadable controls, expired previews, conflicting drafts or duplicate names stop the operation. `Cancel` clears the preview. Live sending has not been tested.
 
 ### Local troubleshooting
 
@@ -39,15 +55,15 @@ The diagnostic files omit free text, audio, URLs, screenshots, clipboard data, f
 
 ## Visual demo
 
-RealTalk selects a tree count and door finish. Love generates editable SVG and Excalidraw shapes. RealTalk reviews the drawing, then Love constructs the house in Sculta. The local Sculta CLI returns GLB and a rendered preview. Another vision turn checks the result before assembling an embedded Excalidraw board. The model writes five short paragraphs from that board. Dive exports PDF, Markdown and DOCX. Inspect Events.jsonl for timings. This project is specific to a cottage. It never uploads documents or sends messages.
+The model chooses a tree count and door finish. Love generates editable SVG and Excalidraw shapes. The model reviews the drawing, then Love constructs the house in Sculta. The local Sculta CLI returns GLB and a rendered preview. Another vision turn checks the result before assembling an embedded Excalidraw board. The model writes five short paragraphs from that board. Dive exports PDF, Markdown and DOCX. Inspect Events.jsonl for timings. This project is specific to a cottage. It never uploads documents or sends messages.
 
 ## Games
 
-A dedicated ChromeDriver guest session uses visible controls. It never attaches to an existing profile. Against Martin, Love reconstructs positions from piece classes, asks Stockfish for legal candidates and gives them to RealTalk for selection. It checks the site and position, uses the board’s move target and verifies both moves. Browser changes or dialogs can halt a run. The CLI accepts a new folder path with `--play-bot` or `--daily`. A game writes Game.jsonl. Legacy `--chess` and `--krillion` request advice only.
+A dedicated ChromeDriver guest session uses visible controls. It never attaches to an existing profile. Against Martin, Love reconstructs positions from piece classes, asks Stockfish for legal candidates and asks the active model to choose a move. It checks the site and position, uses the board’s move target and verifies both moves. Browser changes or dialogs can halt a run. The CLI accepts a new folder path with `--play-bot` or `--daily`. A game writes Game.jsonl. Legacy `--chess` and `--krillion` request advice only.
 
 ## External tools
 
-- Sign in to RealTalk 1.18. For images install the separate rtvision host in the application Resources directory or set DIVE_RTVISION to its absolute path. The host wraps the 1.18 picture API. It reads a bounded, approved PNG in a temporary directory. Voice, text and local desktop commands work independently of this Python integration.
+- Only for the optional RealTalk adapter, sign in to RealTalk 1.18. For images install the separate rtvision host in the application Resources directory or set DIVE_RTVISION to its absolute path. The host wraps the 1.18 picture API. It reads a bounded, approved PNG in a temporary directory. Voice, text and local desktop commands work independently of this Python integration.
 - For the demo install Node 18+, sculta-3d 0.4.7, rsvg-convert and pandoc. Set DIVE_SCULTA to the absolute path to sculta-3d/bin/sculta.mjs or put the full package under Resources/sculta-3d. An optional Resources/Afterglow.mp3 plays with afplay.
 - Games use Google Chrome and [ChromeDriver matched to Chrome](https://developer.chrome.com/docs/chromedriver/downloads/version-selection). Chess also needs [Stockfish](https://github.com/official-stockfish/Stockfish/releases/tag/sf_19). Set DIVE_DRIVER and DIVE_FISH, or install chromedriver and stockfish in Resources/tools or a supported local executable directory.
 - The packaged test on this Mac includes the vision host and some local tools. Providers, OS permissions, Chrome and matching versions remain prerequisites. The source tree does not bundle external executables.
@@ -56,28 +72,33 @@ A dedicated ChromeDriver guest session uses visible controls. It never attaches 
 
 - Use **Pause** and **Resume** to hold dispatch. Enter a new task to replace the remaining actions. Prefix it with `+ ` to interrupt a running batch and resume afterwards. Up to eight tasks can be suspended. `scratch that` resumes a suspended task. **Stop** or Esc in the app cancels work and closes dictation.
 - **Local** accepts a small grammar, including `type Love; submit; increment`, `צייר בית`, `פתח מחשבון`, `open Downloads` and `search Love language`. Studio simulates actions. Each model receives the appropriate tool inventory for the selected target.
-- Switching targets in Activity requires **Validate & apply**. Try `open Calculator; wait 500; read` with Local. Routine local launches, inspection, scrolling and waits run directly. The dispatcher checks application identity and rejects unrelated model launches. Text entry into another app, clicks, keystrokes and unrequested web destinations still require a review. The Mac adapter supports application launches, HTTPS URLs, web search, Downloads, listing apps or Downloads names, AX button inspection, pressing a uniquely named button, typing, scrolling, Return and Tab. Input is tied to an app process. Some operations require macOS Accessibility permission. Posted input is a receipt from the OS and may have no visible effect.
-- Remote Mac planning stops at the first inspection and discards any predictions that follow it. A remote Mac batch ending in `inspect_ui` can ask for another turn. **Review labels before sending** previews the goal, application, completed tool names and observed button labels. You may decline. Each follow-up rechecks its targets. Up to three follow-ups are allowed. Label sharing sends no screenshot.
-- **Start voice** and **Dictate** enable the microphone. It uses RealTalk's transcription service even with Local selected. Partial text is displayed. Final phrases go to the selected planner. Say `stop` or `עצור` to cancel. Turn dictation off to keep a Local session offline.
+- Switching targets in Activity requires **Validate & apply**. Try `open Calculator; wait 500; read` with Local. Routine local launches, inspection, scrolling and waits run directly. The dispatcher checks application identity and rejects unrelated model launches. Text entry into another app, clicks, keystrokes and unrequested web destinations still require a review. The Mac adapter supports application launches, HTTPS URLs, web search, Downloads, listing apps or Downloads names, AX control maps, field focus, in-app search, list selection, pressing a uniquely named button, typing, scrolling, Return and Tab. Input is tied to an app process. Some operations require macOS Accessibility permission. Posted input is a receipt from the OS and may have no visible effect.
+- Remote Mac planning stops at the first inspection and discards any predictions that follow it. A remote Mac batch ending in `inspect_ui` or `ui_map` can ask for another turn. **Review labels before sending** previews the goal, application, completed tool names and observed button labels. You may decline. Each follow-up rechecks its targets. Up to three follow-ups are allowed. Label sharing sends no screenshot.
+- **Start voice** and **Dictate** enable the microphone. By default Dive streams speech directly to OpenAI, including when using the Local planner. The optional RealTalk adapter uses its own dictation engine. Partial text is displayed. Final phrases go to the selected planner. Say `stop` or `עצור` to cancel. Turn dictation off to keep a Local session offline.
 - **Copy JSON** includes task text, observations and Studio state. Inspect it before sharing. Remote planning sends task text and context to the selected provider. Provider programs use their own credentials, policies and network. A warm session can retain earlier context until retired.
 
 ## What changes live
 
 [engine.blood](dive/engine.blood) binds a typed Love graph. `on` connects events to handlers, `emit` submits occurrences and `put` changes state. `bind` can replace a handler without rebuilding its subscriptions. The inspector uses `inspect` and `peek`. [session.blood](dive/session.blood) handles scheduling, cancellation, execution and rollback.
 
-**Validate & apply** checks the binding and executable, exercises an isolated graph with valid and invalid batches, then switches the live graph. This preflight cannot guarantee credentials or model availability. A failed first remote plan restores the preceding binding without resending the task. Changing target clears pending work. Replacing a planner retires an outstanding request or an unshared observation. An already accepted same-target batch continues with its original steps.
+**Validate & apply** checks the binding and executable, exercises an isolated graph with valid and invalid batches, then switches the live graph. This preflight cannot guarantee credentials or model availability. A failed first remote plan can restore the preceding binding without resending the task. Switching away from RealTalk disables automatic rollback into it. Changing target clears pending work. Replacing a planner retires an outstanding request or an unshared observation. An already accepted same-target batch continues with its original steps.
 
 The editable [Flow policies](flows) are compiled and exercised at runtime. A pacing service must emit exactly one delay between 0 and 3,000 ms for each of control, launch and observation. All three tests must pass. Rejected changes preserve the active policy. **Undo speed** restores the previous timing. An explicit wait takes priority. New native tools still require recompilation.
 
 ## Build and verify
 
-This branch contains Love application, adapter, tests and UI source. The current Love compiler keeps the `.blood` extension for general-purpose code. Editable Flow programs use `.love`. The XO and Flow modules under `vendor/` come from [Love at 05c86c5](https://github.com/fire17/Love/tree/05c86c5e0dc443248a389649a0e5e3f22b7bef84/love). The app uses macOS APIs via FFI and calls separately installed provider programs. There is no upstream Rust binary in the execution path.
+This branch contains Love application, adapter, tests and UI source. The current Love compiler keeps the `.blood` extension for general-purpose code. Editable Flow programs use `.love`. The XO, Objective-C and Flow modules under `vendor/` come from [Love at 05c86c5](https://github.com/fire17/Love/tree/05c86c5e0dc443248a389649a0e5e3f22b7bef84/love). The app uses macOS APIs via FFI and calls separately installed provider programs. There is no upstream Rust binary in the execution path.
 
 Tested on Apple silicon, macOS 14.4. Follow [the compiler build instructions](https://github.com/fire17/Love/blob/05c86c5e0dc443248a389649a0e5e3f22b7bef84/love/README.md#build-the-compiler) at that revision, including the matching standard library store. From this checkout with `lovec` on PATH and `BLOOD_STD_STORE` set to that store, run
 
 ```sh
 mkdir -p target
-lovec test dive --timeout 180
+# Apple silicon Homebrew PortAudio provides the native audio library.
+brew install portaudio
+lovec test dive --timeout 300
+lovec test link --timeout 300
+MACOSX_DEPLOYMENT_TARGET=14.4 lovec build --release --target macos-arm64 link.main -o "$PWD/target/DiveLink"
+export DIVE_LINK="$PWD/target/DiveLink"
 MACOSX_DEPLOYMENT_TARGET=14.4 lovec build --release --target macos-arm64 dive.main -o "$PWD/target/Dive"
 ./target/Dive --integration
 ./target/Dive --ui-check
@@ -96,6 +117,18 @@ APP="$PWD/target/BUA Dive Love.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp Info.plist "$APP/Contents/"
 cp target/Dive "$APP/Contents/MacOS/"
+mkdir -p "$APP/Contents/Resources/tools" "$APP/Contents/Frameworks"
+HELPER="$APP/Contents/Resources/tools/DiveLink"
+PA=/opt/homebrew/opt/portaudio
+LIB=libportaudio.2.dylib
+cp target/DiveLink "$HELPER"
+cp "$PA/LICENSE.txt" "$APP/Contents/Resources/PortAudio-LICENSE.txt"
+cp "$PA/lib/$LIB" "$APP/Contents/Frameworks/"
+chmod u+w "$APP/Contents/Frameworks/$LIB"
+install_name_tool -id "@rpath/$LIB" "$APP/Contents/Frameworks/$LIB"
+install_name_tool -change "$PA/lib/$LIB" "@executable_path/../../Frameworks/$LIB" "$HELPER"
+codesign --force -s - --timestamp=none "$APP/Contents/Frameworks/$LIB"
+codesign --force -s - --timestamp=none "$HELPER"
 cp assets/Dive.icns "$APP/Contents/Resources/"
 cp LICENSE "$APP/Contents/Resources/BUADive-LICENSE.txt"
 cp vendor/love/LICENSE "$APP/Contents/Resources/Love-LICENSE.txt"
@@ -108,6 +141,6 @@ open "$APP"
 
 ## Scope
 
-Apple Silicon macOS test build. Windows, Linux, general drawing and 3D editing, the global overlay, arbitrary browser automation, full cross-provider failover and upstream MCP are outside this port. The dedicated project and game state machines use RealTalk. Normal planner, target and scheduling bindings can change while Dive runs. The standalone Agent Wayz Love viewer follows development of this port. Activity follows the running app.
+Apple Silicon macOS test build. Windows, Linux, general drawing and 3D editing, the global overlay, arbitrary browser automation, full cross-provider failover and upstream MCP are outside this port. Projects and games use the selected realtime adapter. Normal planner, target and scheduling bindings can change while Dive runs. The standalone Agent Wayz Love viewer follows development of this port. Activity follows the running app.
 
 [MIT](LICENSE) · [Love runtime license](vendor/love/LICENSE) · [Flow license](vendor/flow/LICENSE)

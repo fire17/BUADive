@@ -1,0 +1,5 @@
+Turn 0 · 2561 ms · raw {"steps":[{"tool":"open_app","arg":"Calculator"},{"tool":"wait","arg":"500"},{"tool":"inspect_ui","arg":""},{"tool":"click","arg":"7"}]}
+Validated {"steps":[{"tool":"open_app","arg":"Calculator"},{"tool":"wait","arg":"500"},{"tool":"inspect_ui","arg":""}]}
+Turn 1 · 953 ms · raw {"steps":[{"tool":"click","arg":"Seven [7]"},{"tool":"done","arg":""}]}
+Validated {"steps":[{"tool":"click","arg":"Seven [7]"},{"tool":"done","arg":""}]}
+PASS OpenAI · inspect → exact label · no desktop dispatch
