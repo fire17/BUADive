@@ -33,7 +33,8 @@ fn rt_turn(mut c: Child, text: str) -> bool needs { IO, std.sys.Clock } {
     c.status = "RealTalk · planning"
     c.started = std.sys.Clock.now()
     c.answer = ""
-    let msg = "New independent request_id ${c.calls}. Use propose now. $text"
+    let prefix=if c.frame { "[frame] " } else { "" }
+    let msg = "${prefix}New independent request_id ${c.calls}. Use propose now. $text"
     send(c,"{\"do\":\"type\",\"text\":${q(msg)}}\n")
 }
 

@@ -1,16 +1,30 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>Dive</string>
-<key>CFBundleName</key><string>BUA Dive Love</string>
-<key>CFBundleDisplayName</key><string>BUA Dive Love</string>
-<key>CFBundleIconFile</key><string>Dive.icns</string>
-<key>CFBundleIdentifier</key><string>io.github.fire17.BUADiveLove</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>2</string>
-<key>LSMinimumSystemVersion</key><string>14.4</string>
-<key>NSHighResolutionCapable</key><true/>
-<key>NSMicrophoneUsageDescription</key><string>RealTalk transcribes your speech only when you start Dictate.</string>
-<key>NSPrincipalClass</key><string>NSApplication</string>
-</dict></plist>
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>BUA Dive Love</string>
+	<key>CFBundleExecutable</key>
+	<string>Dive</string>
+	<key>CFBundleIconFile</key>
+	<string>Dive.icns</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.fire17.BUADiveLove</string>
+	<key>CFBundleName</key>
+	<string>BUA Dive Love</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.4.0</string>
+	<key>CFBundleVersion</key>
+	<string>5</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.4</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>After you press Start, RealTalk transcribes your voice online to control your Mac. Press Esc to stop.</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+</dict>
+</plist>

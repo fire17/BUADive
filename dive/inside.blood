@@ -14,7 +14,7 @@ fn inside(mut sh: Shell,v: Obj,s: Session) needs { Mac,UI } {
     let rows=s.xo.inspect { path => !path.is_empty() }
     box(v,414.0,77.0,660.0,110.0,DARK,13.0)
     bold(v,435.0,92.0,245.0,"Inside the engine",18.0,WHITE)
-    code(v,435.0,125.0,450.0,"${s.xo.size()} paths    ${s.xo.pending()} pending    ${s.xo.revision()} revisions    ${s.planner.len()} workers",SEA)
+    code(v,435.0,125.0,450.0,"${s.xo.size()} paths    ${s.xo.pending()} pending    ${s.xo.revision()} revisions    ${s.planner.len()+s.show.worker.len()+s.show.brain.len()} workers",SEA)
     txt(v,435.0,150.0,459.0,"Last Studio change    ·    ${s.tiles.count} of 48 tiles changed",12.0,DIM)
     for i in 0..48u64 {
         let x=938.0+(i%8).to_f64()*14.0
@@ -25,8 +25,10 @@ fn inside(mut sh: Shell,v: Obj,s: Session) needs { Mac,UI } {
     code(v,614.0,204.0,144.0,"ROLE",SUB)
     code(v,730.0,204.0,330.0,"LIVE VALUE OR SUBSCRIBER",SUB)
     let index=0u64
-    for row in rows {
+    let first=if rows.len()>20 && s.paths_page>0 { 20u64 } else { 0u64 }
+    for cursor in first..rows.len() {
         if index>=20 { break }
+        let row=rows[cursor]
         let y=228.0+index.to_f64()*21.0
         let role=if row.callable { "handler" } else if row.events.len()>0 { "event" } else { "state" }
         let content=if row.events.len()>0 { "→  ${row.events[0]}" }
@@ -39,10 +41,11 @@ fn inside(mut sh: Shell,v: Obj,s: Session) needs { Mac,UI } {
         code(v,418.0,y,190.0,row.path,INK)
         code(v,614.0,y,109.0,role,TEAL)
         txt(v,730.0,y,335.0,content,12.0,SUB)
-        hit(mut sh,414.0,y-1.0,660.0,21.0,"path$index")
+        hit(mut sh,414.0,y-1.0,660.0,21.0,"path$cursor")
         index+=1
     }
-    txt(v,416.0,650.0,630.0,"Select a path to see its value. Inspecting a path does not trigger a computation.",12.0,SUB)
+    txt(v,416.0,650.0,492.0,"Select a path to inspect its value without triggering a computation.",12.0,SUB)
+    if rows.len()>20 { button(mut sh,v,952.0,646.0,115.0,26.0,"paths",if first>0 {"Previous"}else{"More paths"},EDGE,INK) }
 }
 
 fn replay_world(s: Session, id: u64) -> Option<World> {

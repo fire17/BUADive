@@ -1,0 +1,67 @@
+namespace dive
+
+fn utterance(id:str, text:str, done:bool) -> std.json.Value {
+    decoded("{\"is\":\"user\",\"id\":${q(id)},\"text\":${q(text)},\"done\":${std.json.encode(done)}}")
+}
+test "partial speech never dispatches and identical new utterances are distinct" {
+    let mic=Listening { open:true }
+    let words=""
+    let final=utterance("utt-1"," Open Calculator. ",true)
+    assert heard(mut mic,utterance("utt-1","Open",false),mut words)==""
+    assert words=="Open"
+    assert heard(mut mic,final,mut words)=="Open Calculator."
+    assert heard(mut mic,final,mut words)==""
+    assert heard(mut mic,utterance("utt-2","Open Calculator.",true),mut words)=="Open Calculator."
+    assert heard(mut mic,final,mut words)==""
+    assert mic.partials==1
+}
+test "late final never overwrites the next Hebrew partial" {
+    let mic=Listening { open:true }
+    let words=""
+    assert heard(mut mic,utterance("a","פתח",false),mut words)==""
+    assert heard(mut mic,utterance("b","צייר בית",false),mut words)==""
+    assert heard(mut mic,utterance("a","פתח מחשבון",true),mut words)=="פתח מחשבון"
+    assert words=="צייר בית"
+    assert heard(mut mic,utterance("b","",true),mut words)==""
+    assert words==""
+}
+test "muted and malformed speech cannot become a command" {
+    let mic=Listening {}
+    let words=""
+    assert heard(mut mic,utterance("a","Open Calculator",true),mut words)==""
+    mic.open=true
+    assert heard(mut mic,utterance("","Run",true),mut words)==""
+    assert heard(mut mic,utterance("b","open\nCalculator",true),mut words)==""
+    assert heard(mut mic,decoded("{\"is\":\"user\",\"id\":\"c\",\"text\":\"run\",\"done\":\"true\"}"),mut words)==""
+    assert heard(mut mic,decoded("{\"is\":\"reply\",\"id\":\"d\",\"text\":\"run\",\"done\":true}"),mut words)==""
+    assert mic.recent.len()==0 && words==""
+}
+
+test "stop and cancel take priority over tasks and voice permission" {
+    assert safe_batch(["Start demo","Cancel","Stop.","Approve once"])==["Stop."]
+    assert safe_batch(["תצייר לי בית","בטל","אשר פעם אחת"])==["בטל"]
+    assert safe_batch(["Stop","Share labels","Cancel"])==["Stop"]
+}
+test "consent requires its own batch and ordinary tasks retain their order" {
+    assert safe_batch(["Open Calculator","Approve once","Share labels","Share frame","Show activity"])==["Open Calculator","Show activity"]
+    assert safe_batch(["צלם מסך","שתף מסך"])==["צלם מסך"]
+    let grants=safe_batch(["Share labels","Share labels"])
+    assert grants.len()==0
+    assert safe_batch(["Approve once."])==["Approve once."]
+    assert safe_batch(["שתף תמונה"])==["שתף תמונה"]
+    assert safe_batch(["שתף כפתורים"])==["שתף כפתורים"]
+}
+
+test "the private dictation profile never gates input on a keyboard key" {
+    let values=member(decoded(DIVE_MIC_SETTINGS),"values")
+    assert member(values,"caps_gate").as_bool()==.Some(false)
+    assert member(values,"wake_word").as_bool()==.Some(false)
+}
+
+test "spoken commands route to the isolated games in both languages" {
+    assert intent("שחק שחמט.")=="chess"
+    assert intent("Play chess!")=="chess"
+    assert intent("שחק קריליון")=="krillion"
+    assert intent("Play Krillion.")=="krillion"
+    assert intent("Stop listening.")=="stop"
+}

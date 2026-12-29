@@ -1,0 +1,304 @@
+namespace dive
+// A game owns a fresh, unsigned-in browser and a private driver. Nothing here
+// attaches to an existing tab. Only a local computer opponent is accepted.
+struct MatchBot {
+    mode:str="chess", answers:Vec<str>=[], question:str="", round:u64=0
+    active:bool=false, hold:bool=false, dir:str="", scratch:str="", since:u64=0, due:u64=0, stamp:u64=0
+    phase:str="", last:str="", status:str="", trace:str="", count:u64=0, retries:u64=0
+    driver:Vec<Child> = [], web:Pilot=Pilot {}, engine:Fish=Fish {}, brain:Vec<Child> = []
+    board:str="", current:str="", proposal:str="", moves:Vec<str> = [], frames:u64=0
+    sent:bool=false, wait:u64=0, body:str="", choice:str="", confirmed:bool=false
+}
+const BOT_PATH:str="https://www.chess.com/play/computer/Martin-BOT"
+const BOARD_CSS:str="wc-chess-board, chess-board"
+fn bot_site(url:str) -> bool { url==BOT_PATH || url=="https://www.chess.com/play/computer" }
+fn square_css(uci:str,index:u64) -> str {
+    if !uci_valid(uci) || (index!=0 && index!=2) {return ""}
+    "square-${uci.byte(index)-96}${uci.byte(index+1)-48}"
+}
+fn game_line(mut g:MatchBot,what:str,text:str) needs {std.sys.Clock,std.sys.Fs} {
+    g.status=what.clone()
+    g.last=text.clone()
+    g.count+=1
+    let elapsed=now()-g.since
+    g.trace.push("{\"us\":$elapsed,\"event\":${q(what)},\"detail\":${q(text)},\"ply\":${g.moves.len()}}\n")
+    if !g.dir.is_empty() { let _=std.sys.write_text("${g.dir}/Game.jsonl",g.trace) ?? () }
+}
+fn game_stop(mut g:MatchBot) needs {IO,UI} {
+    pilot_abort(mut g.web)
+    close_worker(mut g.brain)
+    fish_stop(mut g.engine)
+    close_worker(mut g.driver)
+    g.active=false
+    g.hold=false
+}
+fn game_end(mut g:MatchBot,msg:str) needs {IO,UI,Mac,std.sys.Clock,std.sys.Fs} {
+    if !g.web.sid.is_empty() && g.web.worker.len()==0 && g.moves.len()==0 {
+        if pilot_start(mut g.web,g.dir,"quit","") {
+            g.phase="closing";g.last=msg.clone();return
+        }
+    }
+    game_stop(mut g)
+    let scored=msg=="1-0 · White wins" || msg.starts_with("Daily score · ") || msg=="See scoreboard"
+    game_line(mut g,if scored { "Finished" } else { "Stopped" },msg)
+}
+fn begin_bot(mut g:MatchBot,dir:str,mode:str,scratch:str) needs {Mac,UI,IO,std.sys.Clock,std.sys.Fs} {
+    game_stop(mut g)
+    g=MatchBot {mode:mode.clone(),dir:dir.clone(),scratch:scratch.clone(),active:true,since:now(),phase:"driver",due:now()+450000}
+    g.web.port=49160+now()%15600
+    if (mode=="chess" && locate("stockfish").is_empty()) || locate("realtalk").is_empty() { game_end(mut g,"Check Stockfish and RealTalk");return }
+    let .Some(c)=spawn("chromedriver",["--port=${g.web.port}","--log-level=SEVERE"],dir) else { game_end(mut g,"Check ChromeDriver");return }
+    g.driver.push(move c)
+    game_line(mut g,"Starting",if mode=="krillion" {"Guest browser · Krillion daily"} else {"Guest browser · Martin · White"})
+}
+fn web_step(mut g:MatchBot,op:str,arg:str,next:str) needs {Mac,UI,IO,std.sys.Clock,std.sys.Fs} {
+    if !pilot_start(mut g.web,g.dir,op,arg) { game_end(mut g,"Cannot start $op during ${g.phase}");return }
+    g.phase=next.clone()
+}
+fn find_one(mut g:MatchBot,selector:str,next:str) needs {Mac,UI,IO,std.sys.Clock,std.sys.Fs} {
+    web_step(mut g,"css",selector,next)
+}
+fn click_one(mut g:MatchBot,next:str) needs {Mac,UI,IO,std.sys.Clock,std.sys.Fs} {
+    if g.web.ids.len()!=1 { game_end(mut g,"Expected one control in ${g.phase} · ${g.web.ids.len()} found");return }
+    let id=g.web.ids[0].clone()
+    web_step(mut g,"click",id,next)
+}
+fn later(mut g:MatchBot,phase:str,ms:u64) needs {std.sys.Clock} {
+    g.phase=phase.clone()
+    g.due=now()+ms*1000
+}
+fn learn_board(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Clock,std.sys.Fs} {
+    g.wait=now()
+    g.sent=false
+    g.retries=0
+    if !fish_start(mut g.engine,g.dir,g.moves) {game_end(mut g,"Stockfish was unavailable");return}
+    game_line(mut g,"Position verified",fish_position(g.moves))
+    g.phase="analyse"
+}
+fn rank_prompt(g:MatchBot) -> str {
+    let moves=""
+    for i in 0..g.engine.moves.len() {
+        moves.push(" ${g.engine.moves[i]} (score ${g.engine.scores[i]}, mate ${g.engine.mates[i]})")
+    }
+    "You are White against the computer Martin. Pick the fastest forcing win among Stockfish legal options. Prefer a positive mate in the fewest moves, else highest centipawns. Only one step tool move with arg the chosen UCI string. Position ${fish_position(g.moves)}. Legal options:$moves"
+}
+fn think_bot(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
+    let task=rank_prompt(g)
+    if g.brain.len()>0 {
+        let _=rt_poll(mut g.brain[0])
+        if g.brain[0].phase==14 && g.brain[0].calls<8 && rt_turn(mut g.brain[0],task) { g.phase="pick";return }
+        close_worker(mut g.brain)
+    }
+    let .Some(c)=rt_start(Binding{provider:"RealTalk",model:REALTIME},g.scratch,task) else {game_end(mut g,"Cannot start RealTalk");return}
+    g.brain.push(move c)
+    g.phase="pick"
+}
+fn bot_proposal(raw:str,f:Fish) -> str {
+    let p=parse_reply(raw)
+    if p.steps.len()!=1 || p.steps[0].tool!="move" {return ""}
+    for i in 0..f.moves.len() {
+        let m=f.moves[i]
+        if !uci_valid(m) || p.steps[0].arg!=m { continue }
+        if f.mates[0]>0 && f.mates[i]!=f.mates[0] {return ""}
+        if f.mates[i]<0 && f.mates[0]>=0 {return ""}
+        if f.mates[0]==0 && f.mates[i]==0 && f.scores[i]+60<f.scores[0] {return ""}
+        return m.clone()
+    }
+    ""
+}
+fn bot_tick(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
+    if !g.active || g.hold || now()<g.due {return}
+    if g.phase!="closing" && (now()-g.since>900000000 || g.moves.len()>300) {game_end(mut g,"Reached game limit");return}
+    if g.driver.len()==0 || !IO.running(g.driver[0].task) { game_stop(mut g);game_line(mut g,"Stopped","ChromeDriver unavailable");return }
+    let step=g.phase.clone()
+    if g.web.worker.len()>0 {
+        let response=pilot_poll(mut g.web)
+        if response.is_empty() { return }
+        if step=="closing" { let reason=g.last.clone();game_stop(mut g);game_line(mut g,"Stopped",reason);return }
+        if response!="ready" {game_end(mut g,"$step · $response");return}
+    }
+    let ids=g.web.ids.clone()
+    let t=g.web.text.clone()
+    if step=="driver" {web_step(mut g,"status","","started");return}
+    if step=="started" {
+        if t!="ready" {game_end(mut g,"Driver not ready");return}
+        web_step(mut g,"session","","created");return
+    }
+    if step=="created" && g.mode=="krillion" {web_step(mut g,"krillion","","krill loaded");return}
+    if g.mode=="krillion" {krill_tick(mut g);return}
+    if step=="created" {web_step(mut g,"chess","","navigated");return}
+    if step=="navigated" {later(mut g,"observe page",1000);return}
+    if step=="observe page" {web_step(mut g,"url","","url checked");return}
+    if step=="url checked" {
+        if !bot_site(t) { game_end(mut g,"Only computer play against Martin is allowed");return }
+        find_one(mut g,"body","body found");return
+    }
+    if step=="body found" && ids.len()==1 {g.body=ids[0].clone();web_step(mut g,"text",ids[0],"setup");return}
+    if step=="setup" {
+        g.retries+=1
+        if g.retries>14 {game_end(mut g,"No verified White game against Martin");return}
+        if g.retries==1 {game_line(mut g,"Game page","Guest session is open")}
+        if t.contains("Play the bots") && t.contains("Start") {
+            web_step(mut g,"xpath","//button[.//text()[normalize-space(.)='Start']]","intro");return
+        }
+        if g.retries<5 {
+            web_step(mut g,"xpath","//*[text()[normalize-space(.)='Options']]","settings found");return
+        }
+        later(mut g,"observe page",600);return
+    }
+    if step=="intro" {click_one(mut g,"after intro");return}
+    if step=="after intro" {later(mut g,"observe page",600);return}
+    if step=="settings found" {click_one(mut g,"settings open");return}
+    if step=="settings open" {later(mut g,"settings body",530);return}
+    if step=="settings body" {web_step(mut g,"text",g.body.clone(),"options");return}
+    if step=="options" {
+        if !t.contains("Martin") || !t.contains("Guest") || !t.contains("250") || !t.contains("Options") {game_end(mut g,"Missing bot options");return}
+        find_one(mut g,".play-side-selector-option","choices");return
+    }
+    if step=="choices" {
+        if ids.len()!=3 {game_end(mut g,"Missing side choices");return}
+        web_step(mut g,"click",ids[0],"choose white");return
+    }
+    if step=="choose white" {find_one(mut g,".bot-selection-cta-button-button","play found");return}
+    if step=="play found" {click_one(mut g,"playing");return}
+    if step=="playing" {g.stamp=now();later(mut g,"look board",1100);return}
+    if step=="look board" {find_one(mut g,BOARD_CSS,"get board");return}
+    if step=="get board" {
+        if ids.len()!=1 {game_end(mut g,"No unique chessboard");return}
+        g.board=ids[0].clone()
+        web_step(mut g,"class",ids[0],"orientation");return
+    }
+    if step=="orientation" {
+        game_line(mut g,"Board",t)
+        if t.contains("flipped") {game_end(mut g,"Black orientation. White required");return}
+        web_step(mut g,"text",g.body.clone(),"verify bot");return
+    }
+    if step=="verify bot" {
+        game_line(mut g,"Opponent","Martin · 250 · Guest")
+        if !t.contains("Martin") || !t.contains("250") || !t.contains("Guest") {game_end(mut g,"Opponent verification failed");return}
+        web_step(mut g,"board",g.board.clone(),"start position");return
+    }
+    if step=="start position" {
+        let board=parse_board(g.web.pieces)
+        if board!=BOARD_START {game_end(mut g,"Expected initial board · ${g.web.pieces.len()} pieces");return}
+        g.current=board.clone()
+        learn_board(mut g);return
+    }
+    if step=="analyse" {
+        let result=fish_poll(mut g.engine)
+        if result.is_empty() {return}
+        if result!="ready" || g.engine.moves.len()==0 {game_end(mut g,"Analysis · $result");return}
+        game_line(mut g,"Stockfish",std.json.encode(g.engine.moves))
+        think_bot(mut g);return
+    }
+    if step=="pick" {
+        let r=poll_answer(mut g.brain[0],Binding{provider:"RealTalk",model:REALTIME})
+        if r.is_empty() {return}
+        let pick=if r=="ready" {bot_proposal(g.brain[0].answer,g.engine)} else {""}
+        if pick.is_empty() {
+            if g.retries>=2 {game_end(mut g,"No verified RealTalk move");return}
+            g.retries+=1
+            close_worker(mut g.brain);think_bot(mut g);return
+        }
+        g.proposal=pick.clone()
+        game_line(mut g,"RealTalk",pick)
+        web_step(mut g,"url","","guard");return
+    }
+    if step=="guard" {
+        if !bot_site(t) {game_end(mut g,"Left the bot page");return}
+        web_step(mut g,"board",g.board.clone(),"before move");return
+    }
+    if step=="before move" {
+        if parse_board(g.web.pieces)!=g.current {game_end(mut g,"Position changed before move");return}
+        let sq=square_css(g.proposal,0)
+        find_one(mut g,".piece.$sq","own piece");return
+    }
+    if step=="own piece" {click_one(mut g,"selected");return}
+    if step=="selected" {
+        g.frames=0
+        later(mut g,"move target",85)
+        return
+    }
+    if step=="move target" {
+        let sq=square_css(g.proposal,2)
+        find_one(mut g,".hint.$sq, .capture-hint.$sq","legal target");return
+    }
+    if step=="legal target" {
+        if ids.len()==0 && g.frames<3 {g.frames+=1;later(mut g,"move target",110);return}
+        if ids.len()!=1 {game_end(mut g,"No unique legal target");return}
+        web_step(mut g,"square",ids[0],"played");return
+    }
+    if step=="played" && g.proposal.len==5 {
+        let suffix=g.proposal[4..5]
+        find_one(mut g,".promotion-piece.w$suffix","promotion");return
+    }
+    if step=="promotion" {click_one(mut g,"promoted");return}
+    if step=="played" || step=="promoted" {
+        game_line(mut g,"Played",g.proposal.clone())
+        g.stamp=now()
+        g.confirmed=false
+        later(mut g,"observe reply",300);return
+    }
+    if step=="observe reply" { web_step(mut g,"board",g.board.clone(),"reply");return }
+    if step=="reply" {
+        let b=parse_board(g.web.pieces)
+        let reply=board_reply(g.current,g.proposal,b,true)
+        if !reply.is_empty() && !g.confirmed {
+            g.confirmed=true
+            g.moves.push(g.proposal.clone())
+            game_line(mut g,"Verified white",g.proposal.clone())
+        }
+        if uci_valid(reply) {
+            g.moves.push(reply.clone())
+            g.current=b.clone()
+            game_line(mut g,"Martin",reply)
+            learn_board(mut g);return
+        }
+        if now()-g.stamp>24000000 {game_end(mut g,"Board did not confirm a reply");return}
+        if now()-g.stamp>900000 && (now()-g.stamp>6000000 || g.engine.mates[0]==1) {
+            web_step(mut g,"text",g.body.clone(),"score");return
+        }
+        later(mut g,"observe reply",220);return
+    }
+    if step=="score" {
+        if t.contains("1-0") || t.contains("0-1") || t.contains("Checkmate") || t.contains("You Won") || t.contains("Stalemate") {
+            game_line(mut g,"Scoreboard",t)
+            game_end(mut g,if g.confirmed && t.contains("1-0") { "1-0 · White wins" } else { "See scoreboard" });return
+        }
+        later(mut g,"observe reply",400);return
+    }
+    game_end(mut g,"Unexpected phase $step")
+}
+fn match_check(dir:str,mode:str,scratch:str) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock,std.sys.Stdio} fails {std.sys.IoError} {
+    let g=MatchBot {}
+    begin_bot(mut g,dir,mode,scratch)
+    defer game_stop(mut g)
+    let prior=0u64
+    while g.active {
+        bot_tick(mut g)
+        if prior!=g.count {
+            prior=g.count
+            std.sys.Stdio.write_out("${g.status}   ${g.last}\n")?
+        }
+        std.sys.Clock.sleep(std.time.millis(12))
+    }
+}
+test "chess moves only target explicit legal squares in a computer game" {
+    assert bot_site(BOT_PATH)
+    assert !bot_site("https://www.chess.com/play/online")
+    assert square_css("h5f7",2)=="square-67"
+    assert square_css("e1g1",0)=="square-51"
+    assert square_css("#bad",2)==""
+}
+
+fn game_tick(mut s:Session) needs {IO,UI,Mac,std.sys.Clock,std.sys.Fs} {
+    let count=s.game.count
+    bot_tick(mut s.game)
+    if s.game.count==count {return}
+    let title=s.game.status.clone()
+    let detail=s.game.last.clone()
+    let stage=if title=="RealTalk" || title=="Stockfish" {1u64} else if title=="Played" {3u64} else if title=="Finished" {5u64} else {4u64}
+    s.notice=if s.game.active { title.clone() } else { detail.clone() }
+    if !s.game.active {s.job.status=if title=="Finished" {"Complete"} else {"Stopped"};s.job.paused=false}
+    log(mut s,stage,title,detail,0)
+}

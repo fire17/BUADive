@@ -113,7 +113,9 @@ fn integration(dir: str) needs { Desk,Mac,UI,IO,std.sys.Clock,std.sys.Fs,std.sys
     submit(mut s,SAMPLE)?
     advance(mut s)?
     assert s.job.at==1 && s.world.field=="Love"
-    let adaptive=stage_flow(std.sys.Fs.read_text("flows/Adaptive.love") ?? "") ?? { assert false; return }
+    let bundled="${resource()}/flows"
+    let samples=if exists("$bundled/Adaptive.love") && exists("$bundled/Full.love") { bundled.clone() } else { "flows" }
+    let adaptive=stage_flow(std.sys.Fs.read_text("$samples/Adaptive.love") ?? "") ?? { assert false; return }
     pace_now(mut s,adaptive)?
     advance(mut s)?
     assert s.job.at==2 && s.world.submitted=="Love"
@@ -125,7 +127,7 @@ fn integration(dir: str) needs { Desk,Mac,UI,IO,std.sys.Clock,std.sys.Fs,std.sys
     assert s.world.field=="Love" && s.job.at==2 && s.job.origin=="Rules"
     assert describe(s,1)=="Rules" && s.binding.model=="qwen3:0.6b"
     replace_binding(mut s,Binding {})?
-    let full=stage_flow(std.sys.Fs.read_text("flows/Full.love") ?? "") ?? { assert false; return }
+    let full=stage_flow(std.sys.Fs.read_text("$samples/Full.love") ?? "") ?? { assert false; return }
     pace_now(mut s,full)?
     submit(mut s,"+ increment")?
     assert s.stack.len()==1

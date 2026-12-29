@@ -128,7 +128,7 @@ fn compare(v: Obj,s: Session) needs { Mac,UI } {
     txt(v,417.0,621.0,640.0,"RealTalk passes a proposed batch to the same policy and execution path.",13.0,SUB)
 }
 
-fn dashboard(mut sh: Shell,s: Session,draft: Binding) needs { Mac, UI } {
+fn dashboard(mut sh: Shell,s: Session,draft: Binding) needs { Mac, UI, IO } {
     if sh.page is .Some(previous) { UI.remove(previous) }
     sh.hits=[]
     let v=panel(sh.canvas,rect(0.0,0.0,WIDTH,HEIGHT),0xf4f7f8,0.0)
@@ -176,13 +176,15 @@ fn dashboard(mut sh: Shell,s: Session,draft: Binding) needs { Mac, UI } {
     button(mut sh,v,259.0,605.0,105.0,29.0,"slow","Walkthrough",if s.policy.title=="Walkthrough" { DARK } else { CLOUD },if s.policy.title=="Walkthrough" { SEA } else { INK })
     txt(v,26.0,642.0,215.0,"${s.policy.title}   ·   Esc stops",12.0,SUB)
     button(mut sh,v,250.0,638.0,114.0,25.0,"revert","Undo speed",CLOUD,SUB)
-    bold(v,414.0,23.0,210.0,"Live system",24.0,INK)
-    box(v,579.0,36.0,8.0,8.0,if review { 0xf6a842u64 } else { 0x16b08cu64 },4.0)
-    bold(v,593.0,31.0,125.0,s.job.status,14.0,TEAL)
+    bold(v,414.0,23.0,145.0,"Live system",21.0,INK)
+    box(v,545.0,36.0,8.0,8.0,if review { 0xf6a842u64 } else { 0x16b08cu64 },4.0)
+    bold(v,559.0,31.0,96.0,s.job.status,13.0,TEAL)
     let tabs=["Flow","Trace","Models","Inside"]
     for i in 0..4u64 {
         button(mut sh,v,728.0+i.to_f64()*88.0,24.0,81.0,31.0,"tab$i",tabs[i],if s.tab==i { DARK } else { EDGE },if s.tab==i { WHITE } else { INK })
     }
+    button(mut sh,v,656.0,24.0,65.0,31.0,"tab4","Demo",if s.tab==4 { DARK } else { EDGE },if s.tab==4 { WHITE } else { INK })
+    if s.tab==4 { show_page(mut sh,v,s);return }
     if s.tab==3 { inside(mut sh,v,s); return }
     if s.tab==2 { compare(v,s); return }
     if s.tab==1 { trace(mut sh,v,s,87.0,20); return }

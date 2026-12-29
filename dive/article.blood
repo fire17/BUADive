@@ -1,0 +1,36 @@
+namespace dive
+fn article(folder:str,p:Plan,image:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+    let data=data_image("$folder/$image")?
+    let title="The future of computer agents"
+    let md="# $title\n\n![]($image){width=6in}\n"
+    let page="<rect width='1200' height='1697' fill='#fffdf7'/><g font-family='Arial' fill='#123649'><rect x='78' y='77' width='39' height='11' rx='5' fill='#eb593e'/><text x='137' y='92' font-size='21' font-weight='700' letter-spacing='3'>BUA DIVE     /     LOVE                                   FIELD NOTES     01</text><text x='78' y='196' font-weight='700' font-size='65'>$title</text><image x='74' y='248' width='1052' height='470' xlink:href='$data'/><text x='78' y='759' font-size='21' fill='#577277'>One brief, two editable views. A vector drawing and a Sculta model.</text>"
+    for i in 0..5u64 {
+        let text=p.steps[i].arg.trim()
+        let y=862+i*146
+        md.push("\n$text\n")
+        page.push("<path stroke='#d0dcd9' d='M78 ${y-50}h1044'/><text x='78' y='$y' font-size='22' fill='#008670' font-weight='700'>0${i+1}</text>")
+        let line=""
+        let n=0u64
+        for word in text.split(" ") {
+            if line.len+word.len>69 && !line.is_empty() {
+                page.push("<text x='157' y='${y+36*n}' font-size='26'>${xml(line)}</text>")
+                line=""
+                n+=1
+            }
+            if !line.is_empty() { line.push(" ") }
+            line.push(word)
+        }
+        page.push("<text x='157' y='${y+36*n}' font-size='26'>${xml(line)}</text>")
+    }
+    page.push("<path stroke='#008670' d='M78 1600h1044'/><text x='78' y='1637' font-size='20'>RealTalk    /    Paint + Sculta + Excalidraw</text></g>")
+    std.sys.write_text("$folder/Agents.md",md)?
+    std.sys.write_text("$folder/Agents.svg",sheet(1200,1697,page))?
+}
+
+fn paragraphs(p:Plan) -> bool {
+    if p.steps.len()!=5 { return false }
+    for a in p.steps {
+        if a.tool!="paragraph" || a.arg.len<20 || a.arg.len>172 || a.arg.contains("\n") || a.arg.contains("<") || a.arg.contains("[") || a.arg.contains("\u{60}") || a.arg.contains("\\") { return false }
+    }
+    true
+}

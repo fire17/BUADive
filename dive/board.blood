@@ -1,0 +1,302 @@
+namespace dive
+
+// Coordinates stay in chess orientation even if the page flips its display.
+// One byte per square, a1 to h1, then a2 to h2 and so on through h8.
+const BOARD_START:str="RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr"
+
+fn board_piece(c:u8) -> bool {
+    let p=c | 32u8
+    p=='k' || p=='q' || p=='r' || p=='b' || p=='n' || p=='p'
+}
+fn board_ours(c:u8,white:bool) -> bool { c!='.' && (c<'a')==white }
+fn board_color(lower:u8,white:bool) -> u8 { if white { lower-32 } else { lower } }
+fn board_gap(a:u64,b:u64) -> u64 { if a>b { a-b } else { b-a } }
+fn board_valid(b:str) -> bool {
+    if b.len!=64 { return false }
+    let kings=[64u64,64u64]
+    let count=[0u64,0u64]
+    let pawns=[0u64,0u64]
+    for i in 0..64u64 {
+        let c=b.byte(i)
+        if c=='.' { continue }
+        if !board_piece(c) { return false }
+        let side=if c<'a' { 0u64 } else { 1u64 }
+        count[side]+=1
+        if count[side]>16 { return false }
+        if (c | 32u8)=='k' {
+            if kings[side]!=64 { return false }
+            kings[side]=i
+        }
+        if (c | 32u8)=='p' {
+            pawns[side]+=1
+            if pawns[side]>8 || i<8 || i>=56 { return false }
+        }
+    }
+    kings[0]!=64 && kings[1]!=64 && (board_gap(kings[0]%8,kings[1]%8)>1 || board_gap(kings[0]/8,kings[1]/8)>1)
+}
+
+fn parse_board(rows:Vec<str>) -> str {
+    let cells:[u8;64]=['.';64]
+    if rows.len()>256 { return "" }
+    for row in rows {
+        if row.len>1024 { return "" }
+        let is_piece=false
+        let piece=0u8
+        let square=64u64
+        let bad=false
+        for field in row.replace("\t"," ").replace("\n"," ").replace("\r"," ").split(" ") {
+            if field=="piece" { is_piece=true }
+            if field.starts_with("square-") {
+                if square!=64 || field.len!=9 { bad=true;continue }
+                let x=field.byte(7)
+                let y=field.byte(8)
+                if x<'1' || x>'8' || y<'1' || y>'8' { bad=true;continue }
+                square=(x-49).to_u64()+8*(y-49).to_u64()
+            }
+            if field.len==2 && (field.byte(0)=='w' || field.byte(0)=='b') {
+                let p=field.byte(1)
+                if piece!=0 || p<'a' || !board_piece(p) { bad=true;continue }
+                piece=board_color(p,field.byte(0)=='w')
+            }
+        }
+        if !is_piece { continue }
+        if bad || square>=64 || piece==0 || cells[square]!='.' { return "" }
+        cells[square]=piece
+    }
+    let b=std.text.from_utf8_lossy(cells)
+    if board_valid(b) { b } else { "" }
+}
+
+fn board_pos(uci:str,i:u64) -> u64 {
+    if i>uci.len || uci.len-i<2 { return 64 }
+    let file=uci.byte(i)
+    let rank=uci.byte(i+1)
+    if file<'a' || file>'h' || rank<'1' || rank>'8' { return 64 }
+    (file-97).to_u64()+8*(rank-49).to_u64()
+}
+fn board_notation(from:u64,to:u64) -> str {
+    let bytes:[u8;4]=[97+(from%8).to_u8(),49+(from/8).to_u8(),97+(to%8).to_u8(),49+(to/8).to_u8()]
+    std.text.from_utf8_lossy(bytes)
+}
+fn board_clear(b:str,from:u64,to:u64,n:u64) -> bool {
+    if n<2 { return true }
+    let step=(to.to_i64()-from.to_i64())/n.to_i64()
+    for i in 1..n {
+        if b.byte((from.to_i64()+step*i.to_i64()).to_u64())!='.' { return false }
+    }
+    true
+}
+fn board_attacks(b:str,from:u64,to:u64) -> bool {
+    if from==to { return false }
+    let dx=board_gap(from%8,to%8)
+    let dy=board_gap(from/8,to/8)
+    let c=b.byte(from)
+    let p=c | 32u8
+    if p=='p' { return dx==1 && dy==1 && (to>from)==(c=='P') }
+    if p=='n' { return dx*dy==2 }
+    if p=='k' { return dx<=1 && dy<=1 }
+    if dx==dy && (p=='b' || p=='q') { return board_clear(b,from,to,dx) }
+    if (dx==0 || dy==0) && (p=='r' || p=='q') { return board_clear(b,from,to,dx+dy) }
+    false
+}
+fn board_check(b:str,white:bool) -> bool {
+    let king=b.find(if white { "K" } else { "k" }) ?? return true
+    for i in 0..64u64 {
+        if board_ours(b.byte(i),!white) && board_attacks(b,i,king) { return true }
+    }
+    false
+}
+fn board_ep(b:str,from:u64,to:u64) -> bool {
+    (b.byte(from) | 32u8)=='p' && from%8!=to%8 && b.byte(to)=='.'
+}
+
+// A photograph alone cannot prove historic castling rights or when a pawn
+// advanced. The game supplies legal UCI choices. Here we also validate the
+// geometry, captures, empty paths and king safety before accepting a result.
+fn board_apply(before:str,uci:str) -> str {
+    if (uci.len!=4 && uci.len!=5) || !board_valid(before) { return "" }
+    let from=board_pos(uci,0)
+    let to=board_pos(uci,2)
+    if from==to || from>=64 || to>=64 { return "" }
+    let moving=before.byte(from)
+    let white=moving<'a'
+    let target=before.byte(to)
+    if moving=='.' || board_ours(target,white) || (target | 32u8)=='k' || board_check(before,!white) { return "" }
+    let p=moving | 32u8
+    let promote=p=='p' && (to<8 || to>=56)
+    if promote!=(uci.len==5) { return "" }
+    let cells:[u8;64]=['.';64]
+    for i in 0..64u64 { cells[i]=before.byte(i) }
+    cells[from]='.'
+    cells[to]=moving
+    let dx=board_gap(from%8,to%8)
+    let dy=board_gap(from/8,to/8)
+    if p=='p' {
+        if (to>from)!=white { return "" }
+        if dx==0 {
+            if target!='.' { return "" }
+            if dy==2 {
+                if from/8!=(if white {1u64} else {6u64}) || before.byte((from+to)/2)!='.' { return "" }
+            } else if dy!=1 { return "" }
+        } else {
+            if dx!=1 || dy!=1 { return "" }
+            if target=='.' {
+                if from/8!=(if white {4u64} else {3u64}) { return "" }
+                let captured=(from/8)*8+to%8
+                let start=if white {to+8} else {to-8}
+                if before.byte(captured)!=board_color('p',!white) || before.byte(start)!='.' { return "" }
+                cells[captured]='.'
+            }
+        }
+        if promote {
+            let next=uci.byte(4)
+            if next!='q' && next!='n' && next!='b' && next!='r' { return "" }
+            cells[to]=board_color(next,white)
+        }
+    } else if p=='k' && dx==2 {
+        if dy!=0 || from!=(if white {4u64} else {60u64}) || board_check(before,white) { return "" }
+        let corner=if to>from {from+3} else {from-4}
+        let rook=board_color('r',white)
+        if before.byte(corner)!=rook || !board_clear(before,from,corner,board_gap(from,corner)) { return "" }
+        let transit=(from+to)/2
+        cells[to]='.'
+        cells[transit]=moving
+        if board_check(std.text.from_utf8_lossy(cells),white) { return "" }
+        cells[transit]=rook
+        cells[corner]='.'
+        cells[to]=moving
+    } else if !board_attacks(before,from,to) { return "" }
+    let result=std.text.from_utf8_lossy(cells)
+    if board_check(result,white) { "" } else { result }
+}
+
+// A move is accepted only when replay accounts for every changed square.
+fn board_step(before:str,after:str,white:bool) -> str {
+    if !board_valid(before) || !board_valid(after) { return "" }
+    let changed=0u64
+    for i in 0..64u64 { if before.byte(i)!=after.byte(i) { changed+=1 } }
+    if changed<2 || changed>4 { return "" }
+    for from in 0..64u64 {
+        let c=before.byte(from)
+        if !board_ours(c,white) || after.byte(from)!='.' { continue }
+        for to in 0..64u64 {
+            let d=after.byte(to)
+            if !board_ours(d,white) || before.byte(to)==d { continue }
+            let uci=board_notation(from,to)
+            if c!=d {
+                if (c | 32u8)!='p' { continue }
+                uci.push(std.text.ascii_lower_str(after[to..to+1].clone()))
+            }
+            if board_apply(before,uci)==after { return uci }
+        }
+    }
+    ""
+}
+
+fn board_reply(before:str,ours:str,after:str,white:bool) -> str {
+    let mid=board_apply(before,ours)
+    if mid.is_empty() || !board_ours(before.byte(board_pos(ours,0)),white) { return "" }
+    if mid==after { return "pending" }
+    let reply=board_step(mid,after,!white)
+    if reply.is_empty() { return "" }
+    let source=board_pos(reply,0)
+    let dest=board_pos(reply,2)
+    if board_ep(mid,source,dest) {
+        let start=board_pos(ours,0)
+        let end=board_pos(ours,2)
+        if board_gap(start,end)!=16 || dest!=(start+end)/2 { return "" }
+    }
+    reply
+}
+
+test "visible class rows use chess coordinates and reject partial or duplicated pieces" {
+    let b=parse_board(["piece wp square-52","piece square-48 bk","piece wk square-51","highlight square-33","square-22 piece wq"])
+    assert b.len==64 && b[4..5]=="K" && b[9..10]=="Q" && b[12..13]=="P" && b[59..60]=="k"
+    assert parse_board(["piece wk square-51","piece bk square-58","piece wp square-51"])==""
+    assert parse_board(["piece wk square-51","piece bk square-59"])==""
+    assert parse_board(["piece wk square-51","piece bk square-58","piece wp square-18"])==""
+    assert parse_board(["piece wk square-51","piece bk square-58","piece wq wr square-26"])==""
+    assert parse_board(["piece wk square-51","piece bk square-52"])==""
+}
+
+test "board reconstructs both individual moves and a reply between captures" {
+    let mid=board_apply(BOARD_START,"e2e4")
+    let after=board_apply(mid,"c7c5")
+    assert mid=="RNBQKBNRPPPP.PPP............P...................pppppppprnbqkbnr"
+    assert board_step(BOARD_START,mid,true)=="e2e4"
+    assert board_step(BOARD_START,mid,false)==""
+    assert board_step(mid,after,false)=="c7c5"
+    assert board_step(BOARD_START,after,true)==""
+    assert board_reply(BOARD_START,"e2e4",mid,true)=="pending"
+    assert board_reply(BOARD_START,"e2e4",after,true)=="c7c5"
+    assert board_reply(BOARD_START,"d2d4",after,true)==""
+    assert board_reply(BOARD_START,"e2e4",after,false)==""
+    assert board_reply(BOARD_START,"e9e4",mid,true)==""
+    assert board_apply(BOARD_START,"e2e5")==""
+    assert board_apply(BOARD_START,"e2e4q")==""
+    assert board_apply(BOARD_START,"f1c4")==""
+    assert board_apply(BOARD_START,"e1g1")==""
+    assert board_apply(BOARD_START,"a1a2")==""
+}
+
+test "castle requires safe transit and the matching rook" {
+    let b=parse_board(["piece wk square-51","piece bk square-58","piece wr square-81","piece br square-18"])
+    let mid=board_apply(b,"e1g1")
+    let after=board_apply(mid,"e8c8")
+    assert mid[4..8]==".RK."
+    assert after[56..61]=="..kr."
+    assert board_step(b,mid,true)=="e1g1"
+    assert board_reply(b,"e1g1",after,true)=="e8c8"
+    assert board_apply(b,"e1c1")==""
+    let attack=parse_board(["piece wk square-51","piece bk square-58","piece wr square-81","piece br square-68"])
+    assert board_apply(attack,"e1g1")==""
+}
+
+test "en passant accounts for the missing pawn and the previous double step" {
+    let b=parse_board(["piece wk square-51","piece bk square-58","piece wp square-55","piece bp square-47"])
+    let mid=board_apply(b,"d7d5")
+    let after=board_apply(mid,"e5d6")
+    assert after[35..37]==".." && after.byte(43)=='P'
+    assert board_step(mid,after,true)=="e5d6"
+    assert board_reply(b,"d7d5",after,false)=="e5d6"
+    let stale=parse_board(["piece wk square-51","piece bk square-58","piece wp square-55","piece bp square-46"])
+    assert board_reply(stale,"d6d5",after,false)==""
+    let pinned=parse_board(["piece wk square-51","piece bk square-18","piece wp square-55","piece bp square-45","piece br square-58"])
+    assert board_apply(pinned,"e5d6")==""
+}
+
+test "promotions with and without captures retain the UCI suffix" {
+    let b=parse_board(["piece wk square-51","piece bk square-58","piece wp square-17","piece br square-28"])
+    assert board_apply(b,"a7a8")==""
+    assert board_apply(b,"a7a8k")==""
+    assert board_step(b,board_apply(b,"a7b8n"),true)=="a7b8n"
+    assert board_step(b,board_apply(b,"a7a8q"),true)=="a7a8q"
+    let black=parse_board(["piece wk square-51","piece bk square-58","piece bp square-72"])
+    assert board_step(black,board_apply(black,"g2g1r"),false)=="g2g1r"
+}
+
+test "an opponent can immediately recapture our moved piece" {
+    let b=parse_board(["piece wk square-51","piece bk square-58","piece wp square-54","piece bp square-45","piece bp square-36"])
+    let after=board_apply(board_apply(b,"e4d5"),"c6d5")
+    assert board_reply(b,"e4d5",after,true)=="c6d5"
+}
+
+test "the observed Martin opening round trips even when every reply arrives early" {
+    let moves=["e2e4","e7e5","f1c4","c7c5","d1h5","d8a5","h5f7","e8d8","f7f8","d8c7",
+        "f8g7","b7b5","g7e5","d7d6","e5h8","b5c4","h8g8","b8d7","b1c3","d7f6",
+        "g8f7","c7c6","f7f6","a8b8","e4e5","b8b6","f6d6","c6b7","d6e7","b7b8"]
+    let b=BOARD_START
+    for n in 0..15u64 {
+        let mid=board_apply(b,moves[2*n])
+        let after=board_apply(mid,moves[2*n+1])
+        assert board_step(b,mid,true)==moves[2*n]
+        assert board_reply(b,moves[2*n],after,true)==moves[2*n+1]
+        b=after.clone()
+    }
+    assert b==parse_board(["piece bk square-28","piece bq square-15","piece bb square-38","piece br square-26",
+        "piece bp square-87","piece bp square-35","piece bp square-34","piece bp square-17",
+        "piece wp square-82","piece wp square-72","piece wp square-62","piece wp square-55",
+        "piece wp square-42","piece wp square-32","piece wp square-22","piece wp square-12",
+        "piece wr square-81","piece wn square-71","piece wk square-51","piece wq square-57",
+        "piece wb square-31","piece wn square-33","piece wr square-11"])
+}

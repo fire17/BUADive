@@ -3,6 +3,22 @@ namespace dive
 // Child tasks use separate pipes. Only available bytes are collected per frame.
 // No shell, implicit model fallback, file upload or project context.
 extern service IO {
+    @objc_class("NSDictionary") fn maps() -> Obj
+    @objc("dictionaryWithContentsOfFile:") fn mapfile(o:Obj,path:Obj) -> Option<Obj>
+    @objc_class("NSBundle") fn bundles() -> Obj
+    @objc("mainBundle") fn mainBundle(o:Obj) -> Obj
+    @objc("resourcePath") fn resources(o:Obj) -> Obj
+    @objc("fileExistsAtPath:") fn existsFile(o:Obj,p:Obj) -> bool
+    @objc("stringByDeletingLastPathComponent") fn parent(o:Obj) -> Obj
+    @objc("environment") fn env(o:Obj) -> Obj
+    @objc_class("NSProcessInfo") fn sys() -> Obj
+    @objc("processInfo") fn info(o:Obj) -> Obj
+    @objc("objectForKey:") fn value(o:Obj,key:Obj) -> Option<Obj>
+    @objc_class("NSImageView") fn imageViews() -> Obj
+    @objc_class("NSImage") fn images() -> Obj
+    @objc("initWithContentsOfFile:") fn loadImage(o:Obj,path:Obj) -> Option<Obj>
+    @objc("setImageScaling:") fn scaling(o:Obj,kind:u64)
+    @objc("setImage:") fn showImage(o:Obj,image:Obj)
     @objc_class("NSTask") fn tasks() -> Obj
     @objc_class("NSPipe") fn pipes() -> Obj
     @objc_class("NSFileHandle") fn handles() -> Obj
@@ -45,9 +61,18 @@ struct Child {
     phase: u64 = 0
     directory: str = ""
     calls: u64 = 0
+    frame: bool=false
 }
 
 fn locate(bin: str) -> str needs { Mac, IO } {
+    if bin=="chromedriver" || bin=="stockfish" {
+        let path=setting(if bin=="chromedriver" { "DIVE_DRIVER" } else { "DIVE_FISH" })
+        let local="${resource()}/tools/$bin"
+        for entry in [path,local] {
+            if entry.starts_with("/") && IO.exists(IO.manager(IO.files()),ns(entry)) { return entry.clone() }
+        }
+    }
+    if bin=="sculta" || bin=="rtvision" || bin=="screencapture" { return external(bin) }
     let home = unpack(IO.home())
     for dir in ["/usr/bin", "$home/.local/bin", "$home/.opencode/bin", "$home/.bun/bin", "/opt/homebrew/bin", "/usr/local/bin", "/Library/Frameworks/Python.framework/Versions/3.12/bin"] {
         let path = "$dir/$bin"

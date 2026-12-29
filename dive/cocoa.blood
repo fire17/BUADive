@@ -37,6 +37,7 @@ extern service UI {
     @objc("initWithContentRect:styleMask:backing:defer:") fn window(o: Obj, move r: Rect, mask: u64, backing: u64, late: bool) -> Obj
     @objc("contentView") fn content(o: Obj) -> Obj
     @objc("center") fn center(o: Obj)
+    @objc("orderOut:") fn hide(o:Obj,sender:u64)
     @objc("makeKeyAndOrderFront:") fn show(o: Obj, sender: u64)
     @objc("makeFirstResponder:") fn focus(o: Obj, field: Obj) -> bool
     @objc("setTitle:") fn title(o: Obj, title: Obj)
@@ -144,7 +145,8 @@ fn field(parent: Obj, x: f64, y: f64, w: f64, hint: str) -> Obj needs { UI, Mac 
 }
 struct Hit { r: Rect, id: str }
 struct Shell { canvas: Obj, hits: Vec<Hit> = [], app: Obj, window: Obj, root: Obj, input: Obj, model: Obj, page: Option<Obj> = .None }
-fn launch() -> Shell needs { Mac, UI } {
+fn launch() -> Shell needs { Mac, UI } { inspector(true) }
+fn inspector(visible:bool) -> Shell needs { Mac, UI } {
     let app = UI.shared(UI.app())
     let _ = UI.policy(app,0)
     UI.finish(app)
@@ -154,15 +156,14 @@ fn launch() -> Shell needs { Mac, UI } {
     if size.h-32.0 < HEIGHT*scale { scale = (size.h-32.0)/HEIGHT }
     let window = UI.window(Mac.alloc(UI.windows()),Rect { x: 0.0,y: 0.0,w: WIDTH*scale,h: HEIGHT*scale },7,2,false)
     UI.releaseClose(window,false)
-    UI.title(window,ns("BUA Dive    /    Love"))
+    UI.title(window,ns("Dive    /    Activity"))
     UI.center(window)
     let root = UI.content(window)
     UI.bounds(root,Point {x: WIDTH,y: HEIGHT})
     let canvas = panel(root,rect(0.0,0.0,WIDTH,HEIGHT),0xf3f5f6,0.0)
     let input = field(root,42.0,115.0,321.0,"Type a task or use Dictation")
     let model = field(root,42.0,432.0,323.0,"Model identifier")
-    UI.show(window,0)
-    UI.activate(app,true)
+    if visible { UI.show(window,0); UI.activate(app,true) }
     let _ = UI.focus(window,root)
     Shell { canvas,app,window,root,input,model }
 }

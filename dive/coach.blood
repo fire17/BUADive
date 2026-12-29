@@ -1,0 +1,28 @@
+namespace dive
+fn game_question(mode:str,position:str) -> str {
+    if mode=="--krillion" { return "Playing Krillion. Prompt: ${q(position)}. Give exactly 3 different correct rare entries that are very likely included in a curated answer list. Order the rarest correct entry first. One short plain answer per step. Tool answer with arg the exact entry. No extra text." }
+    "You play White against a beginner chess bot. The following is the actual move history in algebraic notation: ${q(position)}. Find the fastest legal mate. Prefer Scholar's mate e4 Bc4 Qh5 Qxf7 when legal and f7 is undefended. Propose one step tool move, arg your best legal move in UCI format like e2e4. Give no other actions."
+}
+fn coach(dir:str,mode:str,data:str) needs { IO,UI,Mac,std.sys.Fs,std.sys.Stdio,std.sys.Clock } fails {std.sys.IoError} {
+    let t=now()
+    let b=Binding{provider:"RealTalk",model:REALTIME}
+    let .Some(c)=rt_start(b,dir,"Do not use desktop tools. Only tool names answer or move are valid here. ${game_question(mode,data)}") else { return }
+    defer cleanup(c)
+    while now()-t < 19000000 {
+        let result=poll_answer(mut c,b)
+        if result=="ready" {
+            let p=parse_reply(c.answer)
+            std.sys.Stdio.write_out("${c.answer}\n")?
+            for a in p.steps {
+                if (a.tool=="answer" || a.tool=="move") && a.arg.len<=96 && !a.arg.contains("\n") {
+                    std.sys.Stdio.write_out("${q(a.arg)} " )?
+                }
+            }
+            std.sys.Stdio.write_out("· ${pretty(now()-t)}\n")?
+            return
+        }
+        if !result.is_empty() { std.sys.Stdio.write_out("$result\n")?;return }
+        std.sys.Clock.sleep(std.time.millis(6))
+    }
+    std.sys.Stdio.write_out("No move within 19 seconds\n")?
+}

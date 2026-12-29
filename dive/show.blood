@@ -1,0 +1,282 @@
+namespace dive
+
+fn fresh_eye(age:u64) -> bool { age<24000000 }
+struct Show {
+    folder:str="", step:u64=0, start:u64=0, since:u64=0, busy:bool=false, hold:bool=false
+    image:str="", detail:str="", model:str="", brief:str="", door:str="teal", trees:u64=3
+    worker:Vec<Child> = [], brain:Vec<Child> = [], music:Vec<Child> = []
+    lines:str="", persisted:u64=0, total:u64=0, issued:bool=false, retried:u64=0
+}
+const DESIGN:str="Plan this scene: a sunny cottage with a bright red gable roof, chimney, two front windows, front door, grass and sunshine. Return exactly two steps. First tool door, arg a single color name chosen from teal, navy, coral. Second tool trees, arg a single digit 2, 3 or 4. No other steps."
+const VERIFY_DRAW:str="Study this image. Plan to build the same cottage in Sculta. If a house, two windows, front door, red roof, grass and sun are visible propose tool build with arg the observed door color, choosing teal, navy or coral. Otherwise use reject with a short reason. Just one step."
+const VERIFY_MODEL:str="Inspect this new image. If it shows a 3D house with a red roof, a chimney, front windows, grass and the front and one side visible, propose tool compare and describe what you actually see in its arg, under 100 characters. Otherwise propose reject with a reason. One step."
+const WRITE:str="Study this comparison board. Write five distinct, specific short English paragraphs on why computer agents are the future, grounded in the depicted work. First explain what these two images show. Next discuss transfer across applications, visual error detection, consent, then human authorship. Propose exactly FIVE steps with tool paragraph and arg one polished sentence each between 65 and 132 characters. No markdown, no numbering, no done."
+fn design_valid(p:Plan) -> bool {
+    p.steps.len()==2 && p.steps[0].tool=="door" && door_color(p.steps[0].arg)!="" && p.steps[1].tool=="trees" && (p.steps[1].arg=="2" || p.steps[1].arg=="3" || p.steps[1].arg=="4")
+}
+// Correct formatting once per generation step. Never repeat a desktop
+// observation, an explicit rejection, or any tool that has already run.
+fn retry_format(step:u64,previous:u64,p:Plan) -> bool {
+    if previous==step || (step!=1 && step!=8) { return false }
+    for a in p.steps {
+        if a.tool=="done" { continue }
+        if step==1 && a.tool!="door" && a.tool!="trees" { return false }
+        if step==8 && a.tool!="paragraph" { return false }
+    }
+    if step==1 { return !design_valid(p) }
+    !paragraphs(p)
+}
+fn door_color(n:str) -> str { match n { "teal"=>"#048978","navy"=>"#174858","coral"=>"#ed7751",_=>"" } }
+fn door_index(n:str) -> u64 { match n {"navy"=>5,"coral"=>11,_=>6} }
+
+fn show_log(mut s:Session,n:u64,title:str,detail:str) needs {std.sys.Clock} fails {love.Error} {
+    let cost=now()-s.show.since
+    s.show.since=now()
+    s.show.detail=detail.clone()
+    s.show.total=now()-s.show.start
+    s.notice=title.clone()
+    s.xo.put("demo.stage",title.clone())?
+    s.xo.put("demo.receipt",detail.clone())?
+    s.xo.put("demo.asset",if s.show.image.is_empty() { "—" } else { s.show.image.clone() })?
+    let _=s.xo.drain(12)?
+    log(mut s,n,title,detail,cost)
+    let receipt=s.log[s.log.len()-1].clone()
+    receipt.world=World {}
+    s.show.lines.push("${std.json.encode(receipt)}\n")
+}
+fn end_show(mut s:Session,outcome:str,detail:str) needs {std.sys.Clock,IO,UI,std.sys.Fs} fails {love.Error} {
+    close_worker(mut s.show.brain)
+    close_worker(mut s.show.worker)
+    if outcome!="Ready" { close_worker(mut s.show.music) }
+    s.show.busy=false
+    s.show.hold=false
+    s.job.status=outcome.clone()
+    if outcome=="Ready" && s.show.step==11 { s.last_project=s.show.folder.clone() }
+    show_log(mut s,if outcome=="Ready" {5} else {2},outcome,detail)?
+    s.notice=detail.clone()
+    if !s.show.folder.is_empty() {
+        let _=std.sys.write_text("${s.show.folder}/Events.jsonl",s.show.lines) ?? ()
+    }
+}
+fn program(mut s:Session,bin:str,args:Vec<str>,next:u64) needs { Mac,UI,IO,std.sys.Clock,std.sys.Fs } fails {love.Error} {
+    let .Some(child)=spawn(bin,args,if s.show.folder.is_empty() {s.dir.clone()} else {s.show.folder.clone()}) else {
+        end_show(mut s,"Stopped","Cannot launch $bin")?;return
+    }
+    s.show.worker.push(move child)
+    s.show.step=next
+}
+
+fn ask_frame(mut s:Session,text:str,image:str,next:u64) needs {IO,UI,Mac,std.sys.Clock,std.sys.Fs} fails {love.Error,std.sys.IoError} {
+    let visual=!image.is_empty()
+    if visual && image!="${s.dir}/approved.png" { frame_copy(image,s.dir)? }
+    s.show.brief=text.clone()
+    s.show.step=next
+    s.show.issued=false
+    s.xo.put("demo.request",text.clone())?
+    let _=s.xo.drain(8)?
+    if s.show.brain.len()>0 {
+        let age=now()-s.show.brain[0].started/1000
+        if fresh_eye(age) && IO.running(s.show.brain[0].task) { return }
+        close_worker(mut s.show.brain)
+        show_log(mut s,1,"New connection","Previous turn expired during local work")?
+    }
+    let .Some(c)=eyes(s.dir,s.show.model,text,visual) else { end_show(mut s,"Stopped","Install RealTalk Vision 1.18")?;return }
+    s.show.brain.push(move c)
+    s.show.issued=true
+}
+
+fn show_start(mut s:Session,folder:str) needs {IO,UI,Mac,std.sys.Clock,std.sys.Fs} fails {love.Error,std.sys.IoError} {
+    if active(s.job) || s.show.busy { s.notice="Stop current work first";s.tick+=1;return }
+    if s.binding.provider!="RealTalk" { s.notice="Select RealTalk and apply";s.tick+=1;return }
+    if !folder.is_empty() {
+        if external("sculta").is_empty() || locate("node").is_empty() || locate("pandoc").is_empty() || locate("rsvg-convert").is_empty() || external("rtvision").is_empty() {
+            s.notice="Check Sculta, Node, pandoc, rsvg and rtvision";s.tick+=1;return
+        }
+        if exists(folder) { s.notice="Choose a new folder";s.tick+=1;return }
+        let created=try { std.sys.Fs.create_dir(folder)?;true } catch { _=>false }
+        if !created { s.notice="Cannot create project folder";s.tick+=1;return }
+    }
+    close_worker(mut s.show.music)
+    close_worker(mut s.planner)
+    s.show=Show {folder:folder.clone(),start:now(),since:now(),model:s.binding.model.clone(),busy:true}
+    s.run+=1
+    s.job=Agenda {status:"Live",origin:s.show.model.clone()}
+    s.tab=4
+    if folder.is_empty() {
+        show_log(mut s,0,"Select a window","Choose one window. Esc cancels.")?
+        program(mut s,"screencapture",["-i","-w","-o","-x","-t","png","${s.dir}/window-${s.run}.png"],20)?
+    } else {
+        show_log(mut s,0,"Brief","RealTalk is choosing a palette and garden.")?
+        ask_frame(mut s,DESIGN,"",1)?
+    }
+}
+
+fn project_tick(mut s:Session) needs {IO,UI,Mac,std.sys.Clock,std.sys.Fs} fails {love.Error,std.sys.IoError} {
+    if s.show.music.len()>0 && !IO.running(s.show.music[0].task) { close_worker(mut s.show.music) }
+    if !s.show.busy || s.show.hold { return }
+    let i=s.show.step
+    let f=s.show.folder.clone()
+    if i==21 { return }
+    if !f.is_empty() && s.show.lines.len>0 && s.show.persisted!=s.seq {
+        s.show.persisted=s.seq
+        std.sys.write_text("$f/Events.jsonl",s.show.lines)?
+    }
+    if s.show.worker.len()>0 {
+        let _=collect(mut s.show.worker[0])
+        if now()-s.show.since>240000000 { end_show(mut s,"Stopped","Tool timeout")?;return }
+        if IO.running(s.show.worker[0].task) { return }
+        let status=IO.code(s.show.worker[0].task)
+        close_worker(mut s.show.worker)
+        if status!=0 { end_show(mut s,"Stopped",if i==20 { "Window selection cancelled" } else { "Tool $i exited with status $status" })?;return }
+    }
+    if i==20 {
+        s.show.image="${s.dir}/window-${s.run}.png"
+        if !exists(s.show.image) { end_show(mut s,"Stopped","No capture. Check Screen Recording permission.")?;return }
+        s.show.step=21
+        show_log(mut s,4,"Captured locally","Preview below. Only Send frame shares it.")?
+        return
+    }
+    if i==2 {
+        s.show.image="$f/Paint.png"
+        show_log(mut s,3,"Paint","Add sunshine, grass and the garden.")?
+        write_paint(f,door_color(s.show.door),s.show.trees,2)?
+        program(mut s,"rsvg-convert",["$f/Paint.svg","-o","$f/Paint.png"],3)?
+        return
+    }
+    if i==3 {
+        s.show.image="$f/Paint.png"
+        show_log(mut s,4,"Paint ready","Inspecting the actual drawing before modeling.")?
+        ask_frame(mut s,VERIFY_DRAW,s.show.image,4)?
+        return
+    }
+    if i==5 {
+        if !exists("$f/Sculta.png") || !exists("$f/Cottage.glb") {
+            end_show(mut s,"Stopped","Sculta did not return the model and preview")?;return
+        }
+        s.show.image="$f/Sculta.png"
+        show_log(mut s,4,"Sculta render","Inspecting geometry, roof and view.")?
+        ask_frame(mut s,VERIFY_MODEL,s.show.image,6)?
+        return
+    }
+    if i==7 {
+        s.show.image="$f/Comparison.png"
+        show_log(mut s,3,"Excalidraw","Two embedded images and editable labels.")?
+        let music="${resource()}/Afterglow.mp3"
+        if exists(music) && spawn("afplay",["-v","0.26",music],s.dir) is .Some(c) {
+            s.show.music.push(move c)
+            show_log(mut s,3,"Afterglow","Original lo-fi · local playback")?
+        }
+        ask_frame(mut s,WRITE,s.show.image,8)?
+        return
+    }
+    if i==9 {
+        show_log(mut s,3,"PDF written","Five paragraphs and the comparison board.")?
+        program(mut s,"pandoc",["--from=markdown","Agents.md","-o","Agents.docx"],10)?
+        return
+    }
+    if i==10 {
+        s.show.step=11
+        end_show(mut s,"Ready","Project ready · open folder for files")?
+        return
+    }
+    if s.show.brain.len()==0 { end_show(mut s,"Stopped","No vision worker")?;return }
+    // Local rendering and deliberate pauses do not consume a new model deadline.
+    if !s.show.issued && !fresh_eye(now()-s.show.brain[0].started/1000) {
+        let image=if i==1 { "" } else { "${s.dir}/approved.png" }
+        let brief=s.show.brief.clone()
+        ask_frame(mut s,brief,image,i)?
+        return
+    }
+    let r=poll_answer(mut s.show.brain[0],Binding {provider:"RealTalk",model:s.show.model.clone()})
+    if !r.is_empty() && r!="ready" { end_show(mut s,"Stopped",r)?;return }
+    if !s.show.issued && s.show.brain[0].phase==14 {
+        s.show.brain[0].frame=i!=1
+        if !rt_turn(mut s.show.brain[0],s.show.brief) { end_show(mut s,"Stopped","Model disconnected")?;return }
+        s.show.issued=true
+        return
+    }
+    if r!="ready" { return }
+    let raw=s.show.brain[0].answer.clone()
+    let p=parse_reply(raw)
+    s.xo.put("demo.proposal",raw.clone())?
+    let _=s.xo.drain(8)?
+    let latency=(std.sys.Clock.now()-s.show.brain[0].started)/1000
+    s.last_plan=latency
+    s.job.latency=latency
+    if !f.is_empty() && retry_format(i,s.show.retried,p) {
+        s.show.retried=i
+        show_log(mut s,1,"Checking format","One correction requested before continuing.")?
+        let brief=if i==1 { DESIGN } else { WRITE }
+        let image=if i==1 { "" } else { "${s.dir}/approved.png" }
+        ask_frame(mut s,"$brief Use the exact number of steps and allowed values. No extra actions.",image,i)?
+        return
+    }
+    if p.steps.len()==0 { end_show(mut s,"Rejected","No structured reply")?;return }
+    let a=p.steps[0].clone()
+    if i==22 {
+        if a.tool!="describe" { end_show(mut s,"Rejected","Observation only")?;return }
+        end_show(mut s,"Ready",a.arg)?
+    } else if i==1 && design_valid(p) {
+        s.show.door=a.arg.clone()
+        s.show.trees=std.text.parse_u64(p.steps[1].arg) ?? 3
+        show_log(mut s,1,"Palette","${a.arg} door · ${s.show.trees} trees · ${pretty(latency)}")?
+        write_paint(f,door_color(a.arg),s.show.trees,1)?
+        program(mut s,"rsvg-convert",["$f/Paint.svg","-o","$f/Paint.png"],2)?
+    } else if i==4 && p.steps.len()==1 && a.tool=="build" && !door_color(a.arg).is_empty() {
+        scene(f,door_index(s.show.door),s.show.trees)?
+        show_log(mut s,1,"Sculta","Door seen · ${a.arg}. Rendering the original palette.")?
+        program(mut s,"node",[external("sculta"),"eval","--strict","--scene","--out","Cottage.glb","--render","Sculta.png","--view","iso","--size","1600","Cottage.sculta"],5)?
+    } else if i==6 && p.steps.len()==1 && a.tool=="compare" {
+        show_log(mut s,1,"Visual review",a.arg)?
+        compare_art(f)?
+        program(mut s,"rsvg-convert",["$f/Comparison.svg","-o","$f/Comparison.png"],7)?
+    } else if i==8 && paragraphs(p) {
+        article(f,p,"Comparison.png")?
+        show_log(mut s,1,"RealTalk · five paragraphs",p.steps[0].arg)?
+        program(mut s,"rsvg-convert",["-f","pdf","--dpi-x","145","--dpi-y","145","$f/Agents.svg","-o","$f/Agents.pdf"],9)?
+    } else {
+        end_show(mut s,"Rejected","Step $i · ${a.tool} · ${a.arg}")?
+    }
+}
+
+fn show_page(mut sh:Shell,v:Obj,s:Session) needs {IO,Mac,UI} {
+    let m=s.show
+    let local=m.folder.is_empty()
+    box(v,414.0,78.0,660.0,70.0,DARK,12.0)
+    let phase=if !m.busy && m.step==0 { "See what the agent sees" } else if local { "Window vision" } else if m.step==1 { "Planning the scene" } else if m.step<4 { "Paint    /    Editable shapes" } else if m.step<6 { "Sculta    /    Scene geometry" } else if m.step<8 { "Excalidraw    /    Comparison" } else if m.step<11 { "Document    /    Five paragraphs" } else { "Project ready" }
+    bold(v,431.0,88.0,447.0,phase,17.0,WHITE)
+    txt(v,431.0,117.0,620.0,if m.detail.is_empty() { "Start the house project or select a single window for inspection." } else { m.detail.clone() },12.0,SEA)
+    code(v,884.0,93.0,170.0,if m.busy { "STEP ${m.step}   ${pretty(m.total)}" } else { "TOTAL   ${pretty(m.total)}" },DIM)
+    box(v,414.0,161.0,660.0,303.0,PAPER,9.0)
+    if !m.image.is_empty() {
+        preview(v,m.image,421.0,166.0,646.0,293.0)
+    } else {
+        let names=["Paint","Sculta","Excalidraw","PDF"]
+        let subs=["Vector layers","3D geometry","Editable board","Illustrated essay"]
+        for i in 0..4u64 {
+            let x=437.0+i.to_f64()*155.0
+            box(v,x,239.0,142.0,135.0,if i==0 { DARK } else { CLOUD },12.0)
+            code(v,x+12.0,255.0,100.0,"0${i+1}",if i==0 { SEA } else { TEAL })
+            bold(v,x+12.0,291.0,120.0,names[i],16.0,if i==0 { WHITE } else { INK })
+            txt(v,x+12.0,324.0,124.0,subs[i],12.0,if i==0 { DIM } else { SUB })
+        }
+        txt(v,438.0,407.0,607.0,"RealTalk sees only generated artwork or the window you approve.",13.0,SUB)
+    }
+    if m.step==21 && m.busy {
+        button(mut sh,v,414.0,473.0,206.0,29.0,"transmit","Send frame to RealTalk",TEAL,WHITE)
+        button(mut sh,v,632.0,473.0,125.0,29.0,"stop","Discard",EDGE,INK)
+    } else if m.busy {
+        txt(v,420.0,479.0,642.0,"Pause holds the next step. Stop closes this run and leaves completed files.",13.0,SUB)
+    } else {
+        button(mut sh,v,414.0,473.0,143.0,29.0,"project","New project",TEAL,WHITE)
+        button(mut sh,v,564.0,473.0,129.0,29.0,"capture","See window",EDGE,INK)
+        if !local {
+            button(mut sh,v,700.0,473.0,126.0,29.0,"folder","Open folder",EDGE,INK)
+            button(mut sh,v,832.0,473.0,105.0,29.0,"sculta","Sculta",EDGE,INK)
+            button(mut sh,v,943.0,473.0,131.0,29.0,"pdf","Read PDF",EDGE,INK)
+        } else if !m.image.is_empty() {
+            button(mut sh,v,700.0,473.0,154.0,29.0,"description","Full observation",EDGE,INK)
+        }
+    }
+    trace(mut sh,v,s,519.0,4)
+}

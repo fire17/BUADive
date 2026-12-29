@@ -152,3 +152,30 @@ test "predictions after inspection cannot execute before a fresh turn" {
     assert grounded(Binding {target:"Mac"},p,0)==p
     assert !permits(grounded(b,route("read; invalid"),0),"Mac")
 }
+
+test "drawing elements are independent in Excalidraw" {
+    let plain=paint("#048978",3,1)
+    let garden=paint("#048978",3,2)
+    assert garden.serial>plain.serial && plain.serial>30
+    let board=decoded(whiteboard(garden))
+    assert string(board,"type")=="excalidraw"
+    assert member(board,"elements").at(90)? is .Object
+    assert !garden.markup.contains("script")
+}
+
+test "model parameters and document contents are bounded" {
+    assert design_valid(Plan {steps:[action("door","teal"),action("trees","4")]})
+    assert !design_valid(Plan {steps:[action("door","xxx"),action("trees","4")]})
+    assert !design_valid(Plan {steps:[action("door","navy"),action("trees","14")]})
+    let p=Plan {steps:[]}
+    for j in 0..5u64 { p.steps.push(action("paragraph","An assistant can check its work.")) }
+    assert paragraphs(p)
+    p.steps[1].arg="<img src='unapproved-file'>"
+    assert !paragraphs(p)
+}
+
+test "expensive local steps retire stale model connections before requesting another frame" {
+    assert fresh_eye(1000000)
+    assert !fresh_eye(24000000)
+    assert !fresh_eye(74000000)
+}

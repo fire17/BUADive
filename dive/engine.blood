@@ -79,7 +79,7 @@ fn app_name(name: str) -> str {
         "calendar" => "Calendar", "maps" => "Maps", "finder" => "Finder",
         "preview" => "Preview", "reminders" => "Reminders", "music" => "Music",
         "chess" => "Chess", "clock" => "Clock", "mail" => "Mail",
-        "chrome" | "google chrome" => "Google Chrome", "blender" => "Blender",
+        "chrome" | "google chrome" => "Google Chrome", "dia" => "Dia", "whatsapp" => "WhatsApp",
         "firefox" => "Firefox", "freeform" => "Freeform", "pages" => "Pages",
         _ => ""
     }

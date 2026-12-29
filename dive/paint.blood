@@ -1,0 +1,160 @@
+namespace dive
+// One editable display list, written to SVG and to native Excalidraw elements.
+struct Paper { markup:str="", objects:str="", files:str="", serial:u64=0 }
+fn xml(s:str) -> str { s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;") }
+fn sheet(w:u64,h:u64,s:str) -> str {
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"$w\" height=\"$h\" viewBox=\"0 0 $w $h\">$s</svg>"
+}
+fn whiteboard(p:Paper) -> str {
+    "{\"type\":\"excalidraw\",\"version\":2,\"source\":\"BUA Dive Love\",\"elements\":[${p.objects}],\"appState\":{\"viewBackgroundColor\":\"#faf8f2\",\"gridSize\":null},\"files\":{${p.files}}}"
+}
+fn shape(mut p:Paper,t:str,x:i64,y:i64,w:i64,h:i64,fill:str,stroke:str,sw:i64,attrs:str) {
+    p.serial+=1
+    let n=p.serial
+    if n>1 { p.objects.push(",") }
+    p.objects.push("{\"id\":\"love$n\",\"type\":${q(t)},\"x\":$x,\"y\":$y,\"width\":$w,\"height\":$h,\"angle\":0,\"strokeColor\":${q(stroke)},\"backgroundColor\":${q(fill)},\"fillStyle\":\"solid\",\"strokeWidth\":$sw,\"strokeStyle\":\"solid\",\"roughness\":0,\"opacity\":100,\"groupIds\":[],\"frameId\":null,\"roundness\":null,\"seed\":${48100+n},\"version\":1,\"versionNonce\":${72000+n},\"isDeleted\":false,\"boundElements\":null,\"updated\":1,\"link\":null,\"locked\":false$attrs}")
+}
+fn square(mut p:Paper,x:i64,y:i64,w:i64,h:i64,f:str) {
+    p.markup.push("<rect x=\"$x\" y=\"$y\" width=\"$w\" height=\"$h\" fill=\"$f\"/>")
+    shape(mut p,"rectangle",x,y,w,h,f,"transparent",1,"")
+}
+fn oval(mut p:Paper,x:i64,y:i64,a:i64,b:i64,f:str) {
+    p.markup.push("<ellipse cx=\"$x\" cy=\"$y\" rx=\"$a\" ry=\"$b\" fill=\"$f\"/>")
+    shape(mut p,"ellipse",x-a,y-b,a*2,b*2,f,"transparent",1,"")
+}
+fn beam(mut p:Paper,x:i64,y:i64,dx:i64,dy:i64,w:i64,c:str) {
+    p.markup.push("<path d=\"M$x $y l$dx $dy\" stroke=\"$c\" stroke-width=\"$w\" stroke-linecap=\"round\" fill=\"none\"/>")
+    shape(mut p,"line",x,y,if dx<0 {-dx} else {dx},if dy<0 {-dy} else {dy},"transparent",c,w,",\"points\":[[0,0],[$dx,$dy]],\"startArrowhead\":null,\"endArrowhead\":null")
+}
+fn peak(mut p:Paper,x:i64,y:i64,w:i64,h:i64,c:str) {
+    let r=w/2
+    p.markup.push("<path d=\"M$x $y l$r -$h l$r $h Z\" fill=\"$c\"/>")
+    shape(mut p,"line",x,y,w,h,c,c,1,",\"points\":[[0,0],[$r,-$h],[$w,0],[0,0]],\"startArrowhead\":null,\"endArrowhead\":null")
+}
+fn paint(door:str,trees:u64,layer:u64) -> Paper {
+    let p=Paper {}
+    let white="#fff7dc"
+    let pine="#117563"
+    let dark="#173f4c"
+    let gold="#ffbf63"
+    let red="#d84038"
+    square(mut p,0,0,1100,880,"#bde7e5")
+    if layer>=2 {
+        oval(mut p,907,144,80,80,"#ffdc5e")
+        for i in 0..12u64 {
+            let a=i.to_f64()*std.f64.PI/6.0
+            let dx=std.f64.cos(a)
+            let dy=std.f64.sin(a)
+            beam(mut p,907+(101.0*dx).to_i64(),144+(101.0*dy).to_i64(),(20.0*dx).to_i64(),(20.0*dy).to_i64(),10,"#ffc849")
+        }
+        for x in [129i64,313] {
+            let y=if x==129 { 150i64 } else { 97i64 }
+            oval(mut p,x,y,53,23,white)
+            oval(mut p,x+28,y-15,31,28,white)
+            oval(mut p,x+60,y,38,22,white)
+        }
+        oval(mut p,175,672,505,175,"#60b389")
+        oval(mut p,1000,710,509,173,"#4da587")
+        square(mut p,0,666,1100,214,"#86c868")
+        oval(mut p,555,753,396,30,"#54a66d")
+        for k in 0..trees {
+            let x=if k==0 { 117i64 } else if k==1 { 976i64 } else if k==2 { 218i64 } else {875i64}
+            let y=if k<2 { 612i64 } else { 669i64 }
+            let size=if k<2 { 204i64 } else { 132i64 }
+            square(mut p,x-13,y,26,101,"#854332")
+            for j in 0..3i64 {
+                let span=size-j*34
+                peak(mut p,x-span/2,y+44-j*87,span,span+4,if j==1 { "#208974" } else {pine})
+            }
+        }
+    }
+    square(mut p,688,187,68,177,"#b14931")
+    for i in 0..3i64 { square(mut p,688,218+i*25,68,7,"#ef825b") }
+    square(mut p,674,166,96,27,"#793337")
+    square(mut p,260,403,580,312,gold)
+    peak(mut p,237,423,626,248,gold)
+    square(mut p,260,708,580,36,"#80503a")
+    beam(mut p,195,432,355,-284,46,"#85312c")
+    beam(mut p,550,148,355,284,46,"#85312c")
+    beam(mut p,195,420,355,-284,39,red)
+    beam(mut p,550,136,355,284,39,red)
+    oval(mut p,550,330,51,51,white)
+    oval(mut p,550,330,39,39,dark)
+    for i in 0..3i64 { square(mut p,518,310+i*17,64,6,white) }
+    for x in [374i64,726] {
+        square(mut p,x-88,488,174,118,pine)
+        square(mut p,x-63,473,126,149,white)
+        square(mut p,x-52,485,104,125,"#286175")
+        square(mut p,x-4,485,8,125,white)
+        square(mut p,x-52,544,104,8,white)
+        square(mut p,x-75,620,150,14,pine)
+        if layer>=2 {
+            for j in 0..5i64 {
+                let f=x-73+j*35
+                oval(mut p,f,709,29,36,pine)
+                oval(mut p,f,678,12,12,if j%2==0 { "#f66b55" } else { "#ffdc5e" })
+            }
+        }
+    }
+    square(mut p,477,457,146,273,white)
+    square(mut p,490,472,120,256,door)
+    square(mut p,513,499,74,73,dark)
+    oval(mut p,586,611,9,9,"#ffdc5e")
+    square(mut p,466,723,168,28,white)
+    if layer>=2 {
+        for j in 0..3i64 { square(mut p,481-j*14,766+j*42,138+j*28,29,"#ffdb9d") }
+        for j in 0..21i64 {
+            let x=31+j*52
+            if x>432 && x<679 { continue }
+            let y=820-(j%3)*24
+            beam(mut p,x,y,-6,-14,6,pine)
+            beam(mut p,x,y,7,-18,6,pine)
+            if j%2==1 { oval(mut p,x+7,y-20,7,7,white) }
+        }
+    }
+    p
+}
+
+fn write_paint(folder:str,door:str,trees:u64,layer:u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p=paint(door,trees,layer)
+    std.sys.write_text("$folder/Paint.svg",sheet(1100,880,p.markup))?
+    std.sys.write_text("$folder/Drawing.excalidraw",whiteboard(p))?
+}
+fn data_image(file:str) -> str needs {std.sys.Fs} fails {std.sys.IoError} {
+    let raw=std.sys.Fs.read_regular_bounded(file,12582912)?.into_vec()
+    let out="data:image/png;base64,"
+    std.enc.push_base64(mut out,raw.view_of(),raw.len(),std.enc.Base64.Standard)
+    out
+}
+fn embed(mut p:Paper,path:str,x:i64,id:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+    let data=data_image(path)?
+    // Keep the native square render in both files. Crop its empty studio
+    // margins to the same 5:4 viewport as the drawing, without stretching it.
+    let square_image=id=="scultaimage"
+    let crop=if square_image { ",\"crop\":{\"x\":0,\"y\":160,\"width\":1600,\"height\":1280,\"naturalWidth\":1600,\"naturalHeight\":1600}" } else { "" }
+    if square_image {
+        p.markup.push("<svg x=\"$x\" y=\"50\" width=\"750\" height=\"600\" viewBox=\"0 160 1600 1280\" overflow=\"hidden\"><image width=\"1600\" height=\"1600\" xlink:href=\"$data\"/></svg>")
+    } else {
+        p.markup.push("<image x=\"$x\" y=\"50\" width=\"750\" height=\"600\" xlink:href=\"$data\"/>")
+    }
+    if !p.files.is_empty() { p.files.push(",") }
+    p.files.push("\"$id\":{\"mimeType\":\"image/png\",\"id\":\"$id\",\"dataURL\":\"$data\",\"created\":1,\"lastRetrieved\":1}")
+    shape(mut p,"image",x,50,750,600,"transparent","transparent",1,",\"status\":\"saved\",\"scale\":[1,1],\"fileId\":\"$id\"$crop")
+}
+fn caption(mut p:Paper,line:str,x:i64,y:i64,w:i64,size:i64,ink:str) {
+    let mid=x+w/2
+    p.markup.push("<text x=\"$mid\" y=\"${y+size}\" text-anchor=\"middle\" font-family=\"Arial\" font-size=\"$size\" font-weight=\"700\" fill=\"$ink\">${xml(line)}</text>")
+    shape(mut p,"text",x,y,w,size*5/4,"transparent",ink,1,",\"text\":${q(line)},\"originalText\":${q(line)},\"fontSize\":$size,\"fontFamily\":2,\"textAlign\":\"center\",\"verticalAlign\":\"top\",\"containerId\":null,\"autoResize\":false,\"lineHeight\":1.25")
+}
+fn compare_art(folder:str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p=Paper {}
+    square(mut p,0,0,1760,790,"#faf8f2")
+    embed(mut p,"$folder/Paint.png",49,"paintimage")?
+    embed(mut p,"$folder/Sculta.png",961,"scultaimage")?
+    oval(mut p,880,350,59,59,"#123649")
+    caption(mut p,"VS",824,325,112,39,"#f4f5e8")
+    caption(mut p,"Paint",49,684,750,44,"#123649")
+    caption(mut p,"Sculta",961,684,750,44,"#123649")
+    std.sys.write_text("$folder/Comparison.svg",sheet(1760,790,p.markup))?
+    std.sys.write_text("$folder/Comparison.excalidraw",whiteboard(p))?
+}

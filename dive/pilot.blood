@@ -1,0 +1,319 @@
+namespace dive
+
+// A single outstanding WebDriver command, confined to the local game driver.
+// IDs, CSS and XPath are supplied by the game controller, never by the model.
+// There is no general URL, script, keystroke or HTTP command.
+const PILOT_CHESS:str="https://www.chess.com/play/computer/Martin-BOT"
+const PILOT_KRILLION:str="https://sammypars.github.io/Krillion/"
+const PILOT_ELEMENT:str="element-6066-11e4-a52e-4f735466cecf"
+struct Pilot {
+    port:u64=0
+    binary:str=""
+    sid:str=""
+    game:str=""
+    worker:Vec<Child>=[]
+    op:str=""
+    ids:Vec<str>=[]
+    text:str=""
+    pieces:Vec<str>=[]
+    hints:Vec<str>=[]
+}
+struct PilotCommand { path:str, verb:str="GET", body:str="" }
+
+fn pilot_id(s:str) -> bool {
+    if s.is_empty() || s.len>256 || s.starts_with(".") || s.contains("..") { return false }
+    let bytes:[u8]=s
+    for b in bytes {
+        if !((b>=48 && b<=57) || (b>=65 && b<=90) || (b>=97 && b<=122) || b==45 || b==46 || b==95) { return false }
+    }
+    true
+}
+fn pilot_answer(s:str) -> bool {
+    if s.trim().is_empty() || s.len>96 { return false }
+    let bytes:[u8]=s
+    // WebDriver reserves U+E000..U+E05D for keys, including Return and Tab.
+    for i in 0..bytes.len {
+        let b=bytes[i]
+        if b<32 || b==127 || (b==238 && i+1<bytes.len && bytes[i+1]<=129) { return false }
+    }
+    true
+}
+fn pilot_command(p:Pilot,op:str,arg:str,answer:str) -> Option<PilotCommand> {
+    if p.port<1024 || p.port>65535 { return .None }
+    if op=="status" { return .Some(PilotCommand { path:"/status" }) }
+    if op=="session" {
+        if !p.sid.is_empty() { return .None }
+        let binary=""
+        if !p.binary.is_empty() {
+            if !p.binary.starts_with("/") || !(p.binary.ends_with("/Contents/MacOS/Google Chrome") || p.binary.ends_with("/Contents/MacOS/Google Chrome for Testing")) { return .None }
+            binary="\"binary\":${q(p.binary)},"
+        }
+        // ChromeDriver creates a guest directory. Quit cleans up ordinary runs.
+        // A deliberately detached result window can outlive the local driver.
+        let flags="[\"--guest\",\"--no-first-run\",\"--no-default-browser-check\",\"--disable-sync\",\"--lang=en-US\",\"--window-size=1080,820\",\"--window-position=28,64\"]"
+        let body="{\"capabilities\":{\"alwaysMatch\":{\"browserName\":\"chrome\",\"pageLoadStrategy\":\"eager\",\"timeouts\":{\"implicit\":0,\"pageLoad\":18000,\"script\":0},\"goog:chromeOptions\":{${binary}\"detach\":true,\"args\":$flags}}}}"
+        return .Some(PilotCommand {path:"/session",verb:"POST",body})
+    }
+    if !pilot_id(p.sid) { return .None }
+    let base="/session/${p.sid}"
+    if op=="quit" { return .Some(PilotCommand {path:base.clone(),verb:"DELETE"}) }
+    if op=="url" { return .Some(PilotCommand {path:"$base/url"}) }
+    if op=="chess" || op=="krillion" {
+        if !arg.is_empty() { return .None }
+        let dest=if op=="chess" { PILOT_CHESS } else { PILOT_KRILLION }
+        return .Some(PilotCommand {path:"$base/url",verb:"POST",body:"{\"url\":${q(dest)}}"})
+    }
+    if p.game!="chess" && p.game!="krillion" { return .None }
+    if op=="css" || op=="xpath" {
+        if arg.is_empty() || arg.len>1024 { return .None }
+        let using=if op=="css" { "css selector" } else { "xpath" }
+        return .Some(PilotCommand {path:"$base/elements",verb:"POST",body:"{\"using\":${q(using)},\"value\":${q(arg)}}"})
+    }
+    if !pilot_id(arg) { return .None }
+    let el="$base/element/$arg"
+    if op=="square" && p.game=="chess" {
+        // A board hint marks a position under the chessboard's input surface.
+        // Target the displayed element's centre using W3C pointer actions.
+        let body="{\"actions\":[{\"type\":\"pointer\",\"id\":\"board\",\"parameters\":{\"pointerType\":\"mouse\"},\"actions\":[{\"type\":\"pointerMove\",\"duration\":24,\"origin\":{\"$PILOT_ELEMENT\":${q(arg)}},\"x\":0,\"y\":0},{\"type\":\"pointerDown\",\"button\":0},{\"type\":\"pointerUp\",\"button\":0}]}]}"
+        return .Some(PilotCommand {path:"$base/actions",verb:"POST",body})
+    }
+    if op=="text" { return .Some(PilotCommand {path:"$el/text"}) }
+    if op=="input" && p.game=="krillion" { return .Some(PilotCommand {path:"$el/property/value"}) }
+    if op=="returnAnswer" && p.game=="krillion" {
+        return .Some(PilotCommand {path:"$el/value",verb:"POST",body:"{\"text\":\"\\ue007\"}"})
+    }
+    if op=="class" { return .Some(PilotCommand {path:"$el/attribute/class"}) }
+    if op=="buttons" || (op=="board" && p.game=="chess") { return .Some(PilotCommand {path:"$el/property/outerHTML"}) }
+    if op=="click" || (op=="clear" && p.game=="krillion") {
+        return .Some(PilotCommand {path:"$el/$op",verb:"POST",body:"{}"})
+    }
+    if op=="type" && p.game=="krillion" && pilot_answer(answer) {
+        return .Some(PilotCommand {path:"$el/value",verb:"POST",body:"{\"text\":${q(answer)}}"})
+    }
+    .None
+}
+
+fn pilot_request(mut p:Pilot,dir:str,op:str,arg:str,answer:str) -> bool needs { IO,UI,Mac,std.sys.Clock } {
+    if p.worker.len()>0 { return false }
+    let .Some(req)=pilot_command(p,op,arg,answer) else { return false }
+    let timeout=if op=="session" || op=="chess" || op=="krillion" { "24" } else { "5" }
+    let endpoint="http://127.0.0.1:${p.port}${req.path}"
+    // Ignore ~/.curlrc. No proxy, redirects, file arguments or URL globbing.
+    let args:Vec<str>=["-q","--silent","--noproxy","*","--proto","=http","--globoff","--connect-timeout","1","--max-time",timeout,"--max-filesize","1048576","-X",req.verb.clone()]
+    if !req.body.is_empty() {
+        args.push("-H")
+        args.push("Content-Type: application/json; charset=utf-8")
+        args.push("--data-binary")
+        args.push("@-")
+    }
+    args.push(endpoint.clone())
+    let .Some(child)=spawn("curl",args,dir) else { return false }
+    if !req.body.is_empty() && !send(child,req.body) { cleanup(child); return false }
+    IO.close(child.input)
+    p.worker.push(move child)
+    p.op=op.clone()
+    if op=="css" || op=="xpath" { p.ids=[] }
+    if op=="text" || op=="input" || op=="url" || op=="class" || op=="status" || op=="buttons" { p.text="" }
+    if op=="board" { p.pieces=[];p.hints=[] }
+    true
+}
+fn pilot_start(mut p:Pilot,dir:str,op:str,arg:str) -> bool needs { IO,UI,Mac,std.sys.Clock } {
+    pilot_request(mut p,dir,op,arg,"")
+}
+fn pilot_type(mut p:Pilot,dir:str,id:str,answer:str) -> bool needs { IO,UI,Mac,std.sys.Clock } {
+    pilot_request(mut p,dir,"type",id,answer)
+}
+fn pilot_abort(mut p:Pilot) needs { IO,UI } {
+    close_worker(mut p.worker)
+    p.op=""
+}
+
+// Read only the board element. Keep the small set of recognised chess classes
+// and discard markup, incidental element text and all other attributes.
+fn pilot_square(s:str) -> bool {
+    if s.len!=9 || !s.starts_with("square-") { return false }
+    let b:[u8]=s
+    b[7]>=49 && b[7]<=56 && b[8]>=49 && b[8]<=56
+}
+fn pilot_classes(mut p:Pilot,classes:str) {
+    let square=""
+    let kind=""
+    let piece=""
+    for token in classes.split(" ") {
+        if token=="ghost" || token=="hidden" || token=="dragging" { return }
+        if token=="piece" || token=="hint" || token=="capture-hint" { kind=token.clone() }
+        if pilot_square(token) { square=token.clone() }
+        if token.len==2 && " wp wn wb wr wq wk bp bn bb br bq bk ".contains(" $token ") { piece=token.clone() }
+    }
+    if square.is_empty() { return }
+    if kind=="piece" && !piece.is_empty() { p.pieces.push("piece $piece $square") }
+    if kind=="hint" || kind=="capture-hint" { p.hints.push("$kind $square") }
+}
+fn pilot_board(mut p:Pilot,html:str) -> bool {
+    p.pieces=[]
+    p.hints=[]
+    if !(html.starts_with("<wc-chess-board ") || html.starts_with("<chess-board ") ||
+         html.starts_with("<wc-chess-board>") || html.starts_with("<chess-board>")) { return false }
+    for node in html.split("<") {
+        if !(node.starts_with("div ") || node.starts_with("span ")) { continue }
+        let end=node.find(">") ?? continue
+        let tag=node[0..end]
+        if tag.contains(" hidden") || tag.contains("display: none") || tag.contains("display:none") { continue }
+        let begin=tag.find(" class=\"") ?? continue
+        let rest=tag[begin+8..tag.len]
+        let last=rest.find("\"") ?? continue
+        pilot_classes(mut p,rest[0..last])
+        if p.pieces.len()>32 || p.hints.len()>64 { return false }
+    }
+    true
+}
+
+// Guest-game diagnostics retain only labelled button attributes, never body
+// contents, field values, links, event handlers or serialized HTML.
+fn pilot_buttons(html:str) -> str {
+    let out=""
+    for node in html.split("<button ") {
+        let end=node.find(">") ?? continue
+        let tag=node[0..end]
+        if tag.contains("<") || tag.contains(" hidden") || tag.contains("display:none") || tag.contains("display: none") { continue }
+        let attrs=" $tag"
+        let line=""
+        for name in ["class","label","aria-label","title"] {
+            let key=" $name=\""
+            let begin=attrs.find(key) ?? continue
+            let rest=attrs[begin+key.len..attrs.len]
+            let last=rest.find("\"") ?? continue
+            if last==0 || last>512 { continue }
+            let value=rest[0..last]
+            if value.contains("\n") || value.contains("\r") { continue }
+            line.push(" $name=\"$value\"")
+        }
+        if !line.is_empty() {
+            if out.len+line.len+1>8192 { break }
+            out.push("${line.trim()}\n")
+        }
+    }
+    out
+}
+
+fn pilot_reply(mut p:Pilot,row:std.json.Value) -> str {
+    let v=row.get("value") ?? return "Malformed WebDriver response"
+    let error=string(v,"error")
+    if !error.is_empty() {
+        if error=="stale element reference" || error=="no such element" { return "Element changed" }
+        if error=="element click intercepted" || error=="element not interactable" { return "Element unavailable" }
+        if error=="invalid session id" || error=="no such window" { return "Game window closed" }
+        if error=="session not created" { return "Could not start guest Chrome" }
+        if error=="timeout" { return "Game page timed out" }
+        return "WebDriver rejected the game operation"
+    }
+    if p.op=="session" {
+        let sid=string(v,"sessionId")
+        if !pilot_id(sid) { return "Missing WebDriver session" }
+        p.sid=sid.clone()
+    } else if p.op=="quit" || p.op=="chess" || p.op=="krillion" {
+        if !v.is_null() { return "Unexpected navigation reply" }
+        p.text=""
+        p.ids=[]
+        p.pieces=[]
+        p.hints=[]
+        if p.op=="quit" { p.sid="";p.game="" } else { p.game=p.op.clone() }
+    } else if p.op=="status" {
+        p.text=if member(v,"ready").as_bool()==.Some(true) { "ready" } else { "starting" }
+    } else if p.op=="css" || p.op=="xpath" {
+        p.ids=[]
+        if !v.is_array() || v.len()>256 { return "Invalid game element list" }
+        for i in 0..v.len() {
+            let item=v.at(i) ?? return "Missing game element"
+            let id=string(item,PILOT_ELEMENT)
+            if !pilot_id(id) { p.ids=[]; return "Invalid game element" }
+            p.ids.push(id.clone())
+        }
+    } else if p.op=="text" || p.op=="input" || p.op=="class" || p.op=="url" {
+        if v.is_null() && p.op=="class" { p.text="" }
+        else { p.text=v.as_str() ?? return "Missing game text" }
+    } else if p.op=="board" {
+        let html=v.as_str() ?? return "Board unavailable"
+        if !pilot_board(mut p,html) { p.pieces=[]; p.hints=[]; return "Board unavailable" }
+    } else if p.op=="buttons" {
+        let html=v.as_str() ?? return "Game controls unavailable"
+        p.text=pilot_buttons(html)
+    } else if !v.is_null() { return "Unexpected game operation reply" }
+    "ready"
+}
+
+fn pilot_poll(mut p:Pilot) -> str needs { IO,UI,std.sys.Clock } {
+    if p.worker.len()==0 { return "No pending WebDriver command" }
+    let running=IO.running(p.worker[0].task)
+    let drained=false
+    for i in 0..8u64 {
+        if !collect(mut p.worker[0]) { drained=true; break }
+        if p.worker[0].buffer.len()>1048576 {
+            pilot_abort(mut p)
+            return "Game response too large"
+        }
+    }
+    if running || !drained {
+        if std.sys.Clock.now()-p.worker[0].started>26000000000 {
+            pilot_abort(mut p)
+            return "Game driver timed out"
+        }
+        return ""
+    }
+    let code=IO.code(p.worker[0].task)
+    let result=if code==0 {
+        let data=std.text.from_utf8_lossy(p.worker[0].buffer.view_of())
+        pilot_reply(mut p,decoded(data))
+    } else if code==28 { "Game driver timed out" } else { "Game driver unavailable" }
+    pilot_abort(mut p)
+    result
+}
+
+test "W3C commands confine navigation and reject injected paths or control keys" {
+    let p=Pilot {port:9515}
+    let .Some(req)=pilot_command(p,"session","","") else { assert false;return }
+    assert decoded(req.body).is_object() && req.body.contains("--guest") && !req.body.contains("user-data-dir")
+    p.sid="abc123"
+    assert pilot_command(p,"chess","https://other.invalid","") is .None
+    assert pilot_command(p,"script","anything","") is .None
+    p.game="chess"
+    assert pilot_command(p,"click","../url","") is .None
+    assert pilot_command(p,"click","f.123.d.123.e.78","") is .Some
+    assert pilot_command(p,"type","input","hello") is .None
+    assert pilot_command(p,"input","input","") is .None
+    assert pilot_command(p,"returnAnswer","input","") is .None
+    p.game="krillion"
+    let .Some(submit)=pilot_command(p,"returnAnswer","input","") else { assert false; return }
+    assert string(decoded(submit.body),"text")=="\u{e007}"
+    assert pilot_command(p,"type","input","Auckland") is .Some
+    assert pilot_command(p,"type","input","go\n") is .None
+    assert pilot_command(p,"type","input","hello\u{e007}") is .None
+    assert pilot_command(p,"board","input","") is .None
+}
+
+test "W3C responses normalize board classes and isolate the guest session" {
+    let p=Pilot {port:9515,op:"session"}
+    assert pilot_reply(mut p,decoded("{\"value\":{\"sessionId\":\"abcdef\"}}"))=="ready"
+    assert p.sid=="abcdef"
+    p.op="chess"
+    assert pilot_reply(mut p,decoded("{\"value\":null}"))=="ready"
+    p.op="css"
+    assert pilot_reply(mut p,decoded("{\"value\":[{\"element-6066-11e4-a52e-4f735466cecf\":\"f.01.d.02.e.3\"}]}"))=="ready"
+    assert p.ids==["f.01.d.02.e.3"]
+    p.op="board"
+    let html="<wc-chess-board><div class=\"piece wp square-52\"></div><div class=\"square-87 bp piece\"></div><div class=\"piece ghost wr square-22\"></div><div class=\"hint square-54\"></div><div class=\"capture-hint square-63\"></div><div class=\"piece wk square-40\"></div></wc-chess-board>"
+    assert pilot_reply(mut p,decoded("{\"value\":${q(html)}}"))=="ready"
+    assert p.pieces==["piece wp square-52","piece bp square-87"]
+    assert p.hints==["hint square-54","capture-hint square-63"]
+    assert !pilot_board(mut p,"<div class=\"piece wq square-77\"></div>")
+    assert p.pieces.len()==0
+    assert pilot_reply(mut p,decoded("{\"value\":{\"error\":\"stale element reference\",\"message\":\"do not include this\"}}"))=="Element changed"
+    p.op="quit"
+    assert pilot_reply(mut p,decoded("{\"value\":null}"))=="ready"
+    assert p.sid.is_empty() && p.game.is_empty()
+}
+
+test "W3C button diagnostics keep only the displayed control attributes" {
+    let sample="<div><input value=\"ignore\"><button class=\"ok\" aria-label=\"Play\" data-id=\"ignore\">ignore</button><button title=\"Next\" label=\"Go\"></button></div>"
+    assert pilot_buttons(sample)=="class=\"ok\" aria-label=\"Play\"\nlabel=\"Go\" title=\"Next\"\n"
+}

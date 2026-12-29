@@ -1,0 +1,201 @@
+namespace dive
+
+// The inspector has its own window and event targets. Both windows read the same
+// session, so hiding the inspector needs no polling or extra process.
+const HOME_W:f64=420.0
+const HOME_H:f64=392.0
+struct Home { window:Obj,root:Obj,page:Option<Obj> = .None }
+fn home_window(app:Obj) -> Home needs { Mac,UI } {
+    let window=UI.window(Mac.alloc(UI.windows()),Rect{x:0.0,y:0.0,w:HOME_W,h:HOME_H},7,2,false)
+    UI.title(window,ns("Dive"))
+    UI.releaseClose(window,false)
+    UI.center(window)
+    let root=UI.content(window)
+    UI.show(window,0)
+    UI.activate(app,true)
+    Home {window,root}
+}
+
+fn home_draw(mut h:Home,s:Session) needs {Mac,UI,IO} {
+    if h.page is .Some(v) { UI.remove(v) }
+    let v=panel(h.root,Rect{x:0.0,y:HOME_H-HEIGHT,w:HOME_W,h:HEIGHT},0xf9faf8,0.0)
+    h.page=.Some(v)
+    let on=s.speech.len()>0
+    let ready=listen_ready(s)
+    let check=s.job.status=="Review" && s.job.at<s.job.plan.steps.len()
+    let frame=s.show.busy && s.show.step==21
+    let busy=s.game.active || s.show.busy || active(s.job)
+    let error=s.job.status=="Stopped" || s.job.status=="Rejected"
+    let idle=!on && !busy && s.last_voice.is_empty() && s.notice==""
+    let tint=if check || frame {0xba4a22u64} else {TEAL}
+    box(v,25.0,22.0,28.0,28.0,DARK,8.0)
+    label(v,25.0,21.0,28.0,"↘",18.0,SEA,0.45,true)
+    bold(v,62.0,22.0,120.0,"BUA Dive",17.0,INK)
+    let state=if ready { "Mic on" } else if on { "Connecting" } else { "Mic off" }
+    box(v,if ready {316.0} else if on {298.0} else {332.0},33.0,7.0,7.0,if ready {0x00a17eu64} else {0x94a6acu64},3.5)
+    let left=if ready {330.0} else if on {312.0} else {346.0}
+    bold(v,left,26.0,96.0,state,13.0,if ready {TEAL} else {SUB})
+    if check || (s.job.status=="Ready" && s.show.step==22) || s.job.status=="Observe" {
+        let value=if check { s.job.plan.steps[s.job.at].arg.clone() } else if s.job.status=="Observe" { s.xo.peek("view.last") ?? "" } else { s.show.detail.clone() }
+        let o=UI.label(UI.labels(),ns(value))
+        UI.setFont(o,UI.font(UI.fonts(),13.0,0.05))
+        UI.ink(o,color(INK))
+        UI.single(o,false)
+        UI.clip(o,0)
+        UI.setFrame(o,rect(26.0,60.0,368.0,102.0))
+        UI.add(v,o)
+    } else if frame {
+        preview(v,s.show.image,44.0,59.0,332.0,100.0)
+    } else {
+        let bars=[5u64,8,13,9,21,30,17,29,47,34,19,50,64,33,45,25,16,31,22,11,14,8,5]
+        for i in 0..bars.len {
+            let lift=if on { 0.46+1.05*s.ears.level } else { 1.0 }
+            let size=4.0+bars[i].to_f64()*lift
+            box(v,119.5+i.to_f64()*8.0,110.0-size*0.5,5.0,size,if i<7 {0x50c2a6u64} else if i<16 {tint} else {0x78b8b0u64},2.5)
+        }
+    }
+    let title=if frame { "Share this screen?" } else if check { "Allow one action?" } else if s.job.status=="Observe" { "Share button names?" }
+        else if s.job.paused { "Paused" } else if busy { s.notice.clone() }
+        else if error { "Stopped" } else if on && !ready { "Starting RealTalk…" } else if ready { "Go ahead" } else if idle { "What can I do?" } else { "Ready" }
+    label(v,17.0,162.0,386.0,title,if title.len>24 {19.0} else {26.0},INK,0.48,true)
+    let detail=if idle { "Try “Open Calculator” or “Start demo”" } else if frame { "Say “Share frame” to send it to RealTalk" }
+        else if check { "${s.job.plan.steps[s.job.at].tool}    ·    ${s.dest.name}" } else if s.job.status=="Ready" && s.show.step==22 { "Open Activity for the full observation" } else if s.job.status=="Observe" { "Say “Share labels” or “Cancel”" }
+        else if s.game.active { s.game.last.clone() } else if busy && !s.show.busy { s.job.goal.clone() } else if s.show.busy { s.show.detail.clone() }
+        else if s.job.status=="Ready" && s.show.step==11 { "Say “Open PDF” or “Open project”" }
+        else if error && s.notice=="Stopped" { "Press Start to listen again" }
+        else if !s.notice.is_empty() { s.notice.clone() }
+        else if on { "Try “Start demo” or “Show activity”" } else { "English and Hebrew" }
+    label(v,15.0,208.0,390.0,detail,14.0,if error {RED} else {SUB},0.05,true)
+    let help=if check { "Say “Approve once” or “Cancel”" } else if frame { "Say “Cancel” to keep it private" }
+        else if on && !s.words.is_empty() && s.words!="Listening · HE / EN" { s.words.clone() } else if on { if s.last_voice.is_empty() { "English  ·  עברית" } else { s.last_voice.clone() } } else { "Voice is transcribed online by RealTalk" }
+    label(v,21.0,233.0,378.0,help,13.0,tint,0.20,true)
+    box(v,48.0,276.0,324.0,56.0,if on || busy { DARK } else {TEAL},18.0)
+    label(v,48.0,289.0,324.0,if on || busy { "■    Stop" } else { "Start" },19.0,PAPER,0.44,true)
+    label(v,15.0,350.0,390.0,if on { "Esc   Stop       ·       ⌘ I   Activity" } else { "↵   Start       ·       ⌘ I   Activity" },12.0,SUB,0.18,true)
+}
+
+fn home_hit(p:Point) -> str {
+    let y=HOME_H-p.y
+    if p.x>=48.0 && p.x<=372.0 && y>=276.0 && y<=332.0 { return "toggleVoice" }
+    if y>=345.0 && y<382.0 && p.x>206.0 && p.x<356.0 { return "inspector" }
+    ""
+}
+fn window_action(h:Home,sh:Shell,e:Obj) -> str needs {UI} {
+    if UI.kind(e)==10 && (UI.modifiers(e)&1048576)!=0 {
+        if UI.key(e)==34 { return "inspector" }
+        if UI.key(e)==13 && UI.number(e)==UI.number(sh.window) { return "hide" }
+    }
+    if UI.number(e)==UI.number(h.window) {
+        if UI.kind(e)==1 { return home_hit(UI.convert(h.root,UI.point(e),0)) }
+        if UI.kind(e)==10 && (UI.key(e)==36 || UI.key(e)==76 || UI.key(e)==49) { return "toggleVoice" }
+    }
+    event_id(sh,e)
+}
+
+fn toggle_inspector(mut s:Session,sh:Shell,visible:bool) needs {UI} {
+    if visible { UI.show(sh.window,0) } else { UI.hide(sh.window,0) }
+    s.tick+=1
+}
+
+fn simple(dir:str,fixture:str) needs { IO,UI,Mac,Desk,Pixels,Alert,std.sys.Clock,std.sys.Stdio,std.sys.Fs } fails { love.Error,std.sys.IoError } {
+    let sh=inspector(false)
+    let h=home_window(sh.app)
+    let s=begin(dir)?
+    replace_binding(mut s,Binding {target:"Mac",provider:"RealTalk",model:REALTIME})?
+    s.previous=.None
+    s.probation=false
+    s.notice=""
+    let draft=s.binding.clone()
+    UI.set(sh.model,ns(draft.model))
+    UI.set(sh.input,ns(""))
+    let mode=ns("kCFRunLoopDefaultMode")
+    let epoch=0u64
+    let activity=0u64
+    let feed=false
+    let fixtureRun=!fixture.is_empty()
+    let t=now()
+    if fixtureRun {
+        s.rehearsal_folder="${parent_dir(fixture)}/Demo-${now()}"
+        assert home_hit(Point{x:210.0,y:89.0})=="toggleVoice"
+        assert !UI.visible(sh.window)
+        std.sys.Stdio.write_out("window ${UI.number(h.window)}\n")?
+    }
+    while UI.visible(h.window) || UI.mini(h.window) {
+        let p=Mac.pool()
+        defer Mac.drain(p)
+        if fixtureRun && fixture!="home" && !feed && s.speech.len()==0 && epoch>0 && s.notice.is_empty() && now()-t>800000 {
+            listen_open(mut s,true)
+            if s.speech.len()==0 { break }
+        }
+        let was_on=s.speech.len()>0
+        let phrases=safe_batch(listen_poll(mut s))
+        if was_on && s.speech.len()==0 && (s.game.active || active(s.job)) { game_stop(mut s.game); let msg=s.notice.clone();cancel(mut s,msg) }
+        if fixtureRun && listen_ready(s) && !feed {
+            feed=true
+            let data=std.sys.Fs.read_regular_bounded(fixture,1000000)?
+            std.sys.Fs.write("$dir/dictate.pcm",data.into_vec())?
+            std.sys.Stdio.write_out("Audio ${pretty(now()-t)}\n")?
+        }
+        for phrase in phrases {
+            if fixtureRun {
+                std.sys.Stdio.write_out("Heard $phrase\n")?
+                if intent(phrase)!="demo" && intent(phrase)!="inspect" && phrase_key(phrase)!="open calculator" { continue }
+            }
+            let dispatched=try { voice(mut sh,mut s,mut draft,phrase)?;true } catch { _=>false }
+            if !dispatched {
+                if s.show.busy { end_show(mut s,"Stopped","Could not complete this step")? }
+                else { fail_job(mut s,"Request failed. Please try again.") }
+            }
+            if s.speech.len()==0 { break }
+        }
+        if s.game.active { game_tick(mut s) }
+        if s.show.busy || s.show.music.len()>0 {
+            let ok=try { project_tick(mut s)?;true } catch { _=>false }
+            if !ok { end_show(mut s,"Stopped","Project file error")? }
+        }
+        if !s.show.busy {
+            for step in 0..34u64 {
+                advance(mut s)?
+                if s.job.status!="Running" || s.job.paused || s.job.due>now() || s.binding.target!="Studio" { break }
+            }
+        }
+        if s.tick!=epoch {
+            home_draw(mut h,s)
+            epoch=s.tick
+            UI.update(sh.app)
+        }
+        if UI.visible(sh.window) && s.tick!=activity {
+            dashboard(mut sh,s,draft)
+            activity=s.tick
+            UI.update(sh.app)
+        }
+        if fixtureRun && ((fixture=="home" && now()-t>7000000) || (!s.show.busy && !s.show.folder.is_empty()) || (now()-t>27000000 && s.show.folder.is_empty()) || now()-t>130000000) {
+            std.sys.Stdio.write_out("${s.job.status} · ${s.notice} · ${s.show.detail} · ${s.show.folder}\n")?
+            break
+        }
+        let delay=if fixtureRun || s.game.active || s.speech.len()>0 || s.job.status=="Planning" || (s.show.busy && !s.show.hold && s.show.step!=21) || (s.job.status=="Running" && !s.job.paused) {0.016}
+            else if s.planner.len()>0 || s.show.music.len()>0 {0.140} else {3600.0}
+        if UI.event(sh.app,std.u64.MAX,UI.after(UI.dates(),delay),mode,true) is .Some(e) {
+            let id=window_action(h,sh,e)
+            if id=="quit" || (fixtureRun && id=="stop") { break }
+            if id=="toggleVoice" {
+                if s.speech.len()>0 || active(s.job) || s.show.busy || s.game.active { act(mut sh,mut s,mut draft,"stop")? }
+                else if !fixtureRun {
+                    s.last_voice=""
+                    s.notice=""
+                    listen_start(mut s)
+                }
+            } else if id=="inspector" || id=="hide" {
+                toggle_inspector(mut s,sh,id=="inspector" && !UI.visible(sh.window))
+            } else if id.is_empty() { UI.send(sh.app,e) }
+            else if !fixtureRun { act(mut sh,mut s,mut draft,id)? }
+            UI.update(sh.app)
+        }
+    }
+    game_stop(mut s.game)
+    listen_stop(mut s)
+    close_worker(mut s.show.worker)
+    close_worker(mut s.show.brain)
+    close_worker(mut s.show.music)
+    close_worker(mut s.planner)
+}

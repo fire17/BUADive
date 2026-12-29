@@ -1,0 +1,34 @@
+namespace dive
+
+test "Sculta exports a complete named assembly for every approved combination" {
+    for finish in ["navy","coral","teal"] {
+        for trees in 2..5u64 {
+            let g=cottage(door_index(finish),trees)
+            assert g.parts.len()==123+5*trees
+            let body=sculta_source(g)
+            assert body.contains("Entry_door = box(")
+            assert body.contains("House_wall = extrude2d(")
+            assert body.contains("Pine${trees-1}_layer2")
+            assert !body.contains("Pine${trees}_layer0")
+            let found=false
+            for part in g.parts {
+                if part.name=="Entry_door" { found=part.finish.contains("mat(\"$finish\"") }
+            }
+            assert found
+        }
+    }
+}
+test "Model input cannot overflow the material table or request unbounded geometry" {
+    assert sculta_source(cottage(200,500))==sculta_source(cottage(6,4))
+}
+
+test "only malformed generation proposals get a single formatting retry" {
+    let short=Plan {steps:[action("paragraph","Short.")]}
+    assert retry_format(8,0,short)
+    assert !retry_format(8,8,short)
+    assert retry_format(1,0,Plan {steps:[action("door","blue")]})
+    assert !retry_format(1,0,Plan {steps:[action("door","teal"),action("trees","3")]})
+    assert !retry_format(1,0,Plan {steps:[action("reject","Not approved")]})
+    assert !retry_format(8,0,Plan {steps:[action("open_app","Calculator")]})
+    assert !retry_format(22,0,Plan {steps:[]})
+}

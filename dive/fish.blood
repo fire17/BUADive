@@ -1,0 +1,194 @@
+namespace dive
+
+// Offline opponent only. The only input accepted by this process is an
+// ordered list of board coordinates from a game starting at the initial setup.
+struct FishLine {
+    uci:str="", mate:i64=0, cp:i64=0, depth:u64=0, rank:u64=0
+}
+struct Fish {
+    worker:Vec<Child> = [], status:str="Idle", plies:u64=0, confirmed:bool=false
+    batch:Vec<FishLine> = [], previous:Vec<FishLine> = []
+    moves:Vec<str> = [], mates:Vec<i64> = [], scores:Vec<i64> = []
+}
+fn uci_valid(s:str) -> bool {
+    if s.len!=4 && s.len!=5 { return false }
+    for k in [0u64,2] {
+        if s.byte(k)<97 || s.byte(k)>104 || s.byte(k+1)<49 || s.byte(k+1)>56 { return false }
+    }
+    if s.byte(0)==s.byte(2) && s.byte(1)==s.byte(3) { return false }
+    if s.len==4 { return true }
+    let promotion=(s.byte(1)==55 && s.byte(3)==56) || (s.byte(1)==50 && s.byte(3)==49)
+    promotion && (s.byte(4)==113 || s.byte(4)==114 || s.byte(4)==98 || s.byte(4)==110)
+}
+fn fish_position(history:Vec<str>) -> str {
+    if history.len()>1024 { return "" }
+    let command="position startpos"
+    if history.len()>0 { command.push(" moves") }
+    for token in history {
+        if !uci_valid(token) { return "" }
+        command.push(" $token")
+    }
+    command
+}
+
+// Stockfish can silently stop replaying at an illegal move. Check the full
+// move counter and side to move before accepting any engine recommendation.
+fn fish_fen_ok(row:str,plies:u64) -> bool {
+    let words=row.split(" ")
+    if words.len()!=7 || words[0]!="Fen:" { return false }
+    let side=if plies%2==0 { "w" } else { "b" }
+    words[2]==side && (std.text.parse_u64(words[6]) ?? 0)==plies/2+1
+}
+fn fish_info(line:str) -> FishLine {
+    if !line.starts_with("info depth ") { return FishLine {} }
+    let words=line.split(" ")
+    let result=FishLine {}
+    let priced=false
+    for i in 0..words.len() {
+        if i+1>=words.len() { break }
+        if words[i]=="depth" { result.depth=std.text.parse_u64(words[i+1]) ?? 0 }
+        if words[i]=="multipv" { result.rank=std.text.parse_u64(words[i+1]) ?? 0 }
+        if words[i]=="score" && i+2<words.len() {
+            let value=std.text.parse_i64(words[i+2]) ?? return FishLine {}
+            if words[i+1]=="cp" { result.cp=value; priced=true }
+            if words[i+1]=="mate" { result.mate=value; priced=true }
+        }
+        if words[i]=="pv" {
+            if priced && result.depth>0 && result.rank>0 && result.rank<=3 && uci_valid(words[i+1]) {
+                result.uci=words[i+1].clone()
+                return result
+            }
+            break
+        }
+    }
+    FishLine {}
+}
+fn fish_record(mut f:Fish,line:FishLine) {
+    if line.uci.is_empty() { return }
+    if line.rank==1 {
+        if f.batch.len()==3 { f.previous=f.batch.clone() }
+        f.batch=[]
+    }
+    if line.rank!=f.batch.len()+1 { return }
+    for old in f.batch { if old.uci==line.uci { return } }
+    f.batch.push(line.clone())
+}
+fn fish_append(mut f:Fish,line:FishLine) {
+    if f.moves.len()>=3 { return }
+    for entry in f.moves { if entry==line.uci { return } }
+    f.moves.push(line.uci.clone())
+    f.mates.push(line.mate)
+    f.scores.push(line.cp)
+}
+fn fish_result(mut f:Fish,best:str) -> str {
+    if !f.confirmed { return "Unverified Stockfish position" }
+    if best=="(none)" || best=="0000" { return "finished" }
+    if !uci_valid(best) { return "Invalid Stockfish move" }
+    // The engine can change its preferred move during the last partial
+    // depth. Honour bestmove and fill vacant slots from the last complete PV.
+    for v in f.batch { if v.uci==best { fish_append(mut f,v) } }
+    for v in f.previous { if v.uci==best { fish_append(mut f,v) } }
+    fish_append(mut f,FishLine {uci:best.clone()})
+    for v in f.batch { fish_append(mut f,v) }
+    for v in f.previous { fish_append(mut f,v) }
+    "ready"
+}
+fn fish_stop(mut f:Fish) needs {IO,UI} {
+    close_worker(mut f.worker)
+    f.status="Stopped"
+}
+fn fish_start(mut f:Fish,dir:str,history:Vec<str>) -> bool needs {IO,UI,Mac,std.sys.Clock} {
+    fish_stop(mut f)
+    f=Fish {plies:history.len()}
+    let position=fish_position(history)
+    if position.is_empty() { f.status="Invalid UCI history";return false }
+    let .Some(c)=spawn("stockfish",[],dir) else { f.status="Stockfish unavailable";return false }
+    c.prompt=position.clone()
+    if !send(c,"uci\n") {
+        cleanup(c)
+        f.status="Stockfish disconnected"
+        return false
+    }
+    f.worker.push(move c)
+    f.status=""
+    true
+}
+fn fish_read(mut f:Fish,line:str) -> str needs {IO} {
+    if line.starts_with("info string CRITICAL ERROR:") {
+        return if line.contains("Illegal move") { "Stockfish rejected move history" } else { "Stockfish command failed" }
+    }
+    if line=="uciok" && f.worker[0].phase==0 {
+        f.worker[0].phase=1
+        let position=f.worker[0].prompt.clone()
+        if !send(f.worker[0],"setoption name MultiPV value 3\n$position\nd\nisready\n") { return "Stockfish disconnected" }
+    } else if line.starts_with("Fen: ") && f.worker[0].phase==1 {
+        if !fish_fen_ok(line,f.plies) { return "Stockfish rejected move history" }
+        f.confirmed=true
+    } else if line=="readyok" && f.worker[0].phase==1 {
+        if !f.confirmed { return "Unverified Stockfish position" }
+        f.worker[0].phase=2
+        if !send(f.worker[0],"go movetime 240\n") { return "Stockfish disconnected" }
+    } else if f.worker[0].phase==2 {
+        if line.starts_with("bestmove ") {
+            let fields=line.split(" ")
+            if fields.len()<2 { return "Missing Stockfish move" }
+            return fish_result(mut f,fields[1])
+        }
+        fish_record(mut f,fish_info(line))
+    }
+    ""
+}
+fn fish_poll(mut f:Fish) -> str needs {IO,UI,Mac,std.sys.Clock} {
+    if f.worker.len()==0 { return f.status.clone() }
+    let more=collect(mut f.worker[0])
+    if f.worker[0].buffer.len()>131072 { f.status="Oversized Stockfish response" }
+    else {
+        let rows=lines(mut f.worker[0])
+        for row in rows {
+            let result=fish_read(mut f,row.trim())
+            if !result.is_empty() { f.status=result.clone();break }
+        }
+        if f.status.is_empty() && !more && !IO.running(f.worker[0].task) { f.status="Stockfish exited" }
+        if f.status.is_empty() && std.sys.Clock.now()-f.worker[0].started>10000000000 { f.status="Stockfish timeout" }
+    }
+    if !f.status.is_empty() { close_worker(mut f.worker) }
+    f.status.clone()
+}
+fn fish_check(dir:str) needs {IO,UI,Mac,std.sys.Clock,std.sys.Stdio} fails {std.sys.IoError} {
+    let f=Fish {}
+    let history:Vec<str> = ["e2e4","e7e5","f1c4","b8c6","d1h5","g8f6"]
+    if !fish_start(mut f,dir,history) { std.sys.Stdio.write_out("${f.status}\n")?;return }
+    while fish_poll(mut f).is_empty() { std.sys.Clock.sleep(std.time.millis(6)) }
+    std.sys.Stdio.write_out("${f.status} moves=${std.json.encode(f.moves)} mate=${std.json.encode(f.mates)} cp=${std.json.encode(f.scores)}\n")?
+}
+
+test "engine protocol accepts only ordinary UCI coordinates and promotions" {
+    assert uci_valid("e1g1") && uci_valid("a7b8q") && uci_valid("h2h1n")
+    assert !uci_valid("a2a4q") && !uci_valid("b1b1") && !uci_valid("g7h8x") && !uci_valid("e2é")
+    assert fish_position(["e2e4","e7e5"])=="position startpos moves e2e4 e7e5"
+    assert fish_position(["e2e4","d7d5\nquit"]).is_empty()
+    assert fish_fen_ok("Fen: board b KQkq - 0 2",3)
+    assert !fish_fen_ok("Fen: board w KQkq - 0 2",3)
+    assert !fish_fen_ok("Fen: board b KQkq - 0 1",3)
+}
+test "Stockfish variations preserve rank, bestmove, score and signed mate distance" {
+    let f=Fish {confirmed:true}
+    fish_record(mut f,fish_info("info depth 8 multipv 1 score cp 123 nodes 522 pv d2d4 d7d5"))
+    fish_record(mut f,fish_info("info depth 8 multipv 2 score cp -11 pv c2c4"))
+    fish_record(mut f,fish_info("info depth 8 multipv 3 score mate -3 pv e2e4"))
+    fish_record(mut f,fish_info("info depth 9 multipv 1 score mate 1 pv c2c4"))
+    assert fish_result(mut f,"c2c4")=="ready"
+    assert f.moves.len()==3 && f.moves[0]=="c2c4" && f.moves[1]=="d2d4" && f.moves[2]=="e2e4"
+    assert f.mates[0]==1 && f.mates[2]==-3 && f.scores[1]==123
+    assert fish_info("info string pv d2d4").uci.is_empty()
+    assert fish_info("info depth 9 multipv 1 score cp ? pv e2e4").uci.is_empty()
+    assert fish_info("info depth 9 multipv 4 score cp 5 pv e2e4").uci.is_empty()
+}
+test "no move is released when the position is unverified or terminal" {
+    let f=Fish {}
+    assert fish_result(mut f,"a2a4")=="Unverified Stockfish position"
+    f.confirmed=true
+    assert fish_result(mut f,"(none)")=="finished"
+    assert fish_result(mut f,"0000")=="finished"
+    assert f.moves.len()==0
+}

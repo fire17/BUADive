@@ -1,0 +1,317 @@
+namespace dive
+
+// One public, solo daily game in a fresh guest window. Navigation, fields and
+// buttons stay local. The only model input from the page is the current prompt.
+const KRILL_FIELD:str="main input:is([type='text'],[type='search'],:not([type])):not(:disabled):not([readonly]):not([hidden]),main textarea:not(:disabled):not([readonly]):not([hidden])"
+const KRILL_SUBMIT:str="//main//button[not(@disabled) and (normalize-space(.)='Submit' or normalize-space(.)='Submit answer' or normalize-space(.)='Lock in' or normalize-space(.)='Dive' or normalize-space(.)='Dive!' or normalize-space(.)='Enter' or normalize-space(.)='Guess')]"
+const KRILL_NEXT:str="//main//button[not(@disabled) and (normalize-space(.)='Next' or starts-with(normalize-space(.),'Next prompt') or starts-with(normalize-space(.),'Next round') or starts-with(normalize-space(.),'Next question') or normalize-space(.)='Continue' or starts-with(normalize-space(.),'See results') or starts-with(normalize-space(.),'View results') or starts-with(normalize-space(.),'See score') or starts-with(normalize-space(.),'Finish dive') or normalize-space(.)='Surface')]"
+
+fn krill_choices(raw:str) -> Vec<str> {
+    let plan=parse_reply(raw)
+    let choices:Vec<str>=[]
+    if plan.steps.len()>4 { return [] }
+    for a in plan.steps {
+        if choices.len()>=3 {break}
+        let value=a.arg.trim()
+        if a.tool=="done" {continue}
+        if a.tool!="answer" || !pilot_answer(a.arg) || value.contains("@") || value.contains("://") ||
+           value.contains("<") || value.contains(">") || value.contains("\\") { return [] }
+        let duplicate=false
+        for prior in choices {
+            if std.text.ascii_lower_str(prior)==std.text.ascii_lower_str(value) { duplicate=true }
+        }
+        if !duplicate { choices.push(value.clone()) }
+    }
+    choices
+}
+fn krill_prompt(text:str,heading:str) -> str {
+    let best=""
+    let rank=0u64
+    for raw in text.split("\n") {
+        let line=raw.trim()
+        let low=std.text.ascii_lower_str(line)
+        if line.len<3 || line.len>240 || line.contains("@") || line.contains("://") ||
+           low.contains("your answer") || low.contains("try again") || low.contains("not on the list") ||
+           low.starts_with("prompt ") || low.starts_with("round ") || low.starts_with("dive #") ||
+           low.starts_with("next ") || low.contains("share") || low.contains("leaderboard") ||
+           low.contains("seconds") || low.contains("skip") || low.contains("submit") ||
+           low.contains("enter ") || low=="dive" || low=="dive!" || low=="lock in" || low=="pass" ||
+           low=="give up" || low=="krillion" || low=="daily" || low=="mute" { continue }
+        if !line.contains(" ") && !line.ends_with("?") && line!=heading { continue }
+        let score=line.len
+        if line==heading { score+=350 }
+        if low.starts_with("name ") || low.starts_with("give ") || line.ends_with("?") { score+=600 }
+        if score>rank { best=line.clone();rank=score }
+    }
+    best
+}
+fn krill_retry(low:str) -> bool {
+    low.contains("not on") || low.contains("not in") || low.contains("try again") ||
+    low.contains("try another") || low.contains("not a valid") || low.contains("not recognized") ||
+    low.contains("not recognised") || low.contains("doesn’t count") || low.contains("doesn't count")
+}
+// On the seventh feedback page the score is already visible. Stop there,
+// before any optional result sharing, registration or extra navigation.
+fn krill_score(low:str) -> str {
+    if !low.contains("prompt 7 of 7") || !low.contains("see your dive") {return ""}
+    let rows=low.split("\n")
+    for i in 0..rows.len() {
+        if rows[i].trim()!="score" || i+1>=rows.len() {continue}
+        let points=rows[i+1].trim()
+        if points.is_empty() || points.len>6 {return ""}
+        for j in 0..points.len {
+            if points.byte(j)<48 || points.byte(j)>57 {return ""}
+        }
+        return points.clone()
+    }
+    ""
+}
+fn krill_finished(low:str) -> bool {
+    low.contains("dive complete") || low.contains("your results") || low.contains("total depth") ||
+    low.contains("final score") || low.contains("you dove") || low.contains("you dived") ||
+    low.contains("share result") || low.contains("share your") || low.contains("play again") ||
+    (low.contains("share") && (low.contains("streak") || low.contains("leaderboard") || low.contains("score")))
+}
+fn krill_excerpt(text:str) -> str {
+    let result=""
+    for raw in text.split("\n") {
+        let line=raw.trim()
+        if line.is_empty() || line.len>160 || line.contains("@") || line.contains("://") { continue }
+        if result.len+line.len>360 { break }
+        if !result.is_empty() { result.push(" · ") }
+        result.push(line)
+    }
+    result
+}
+
+fn krill_ask(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
+    let task=if g.retries==0 { game_question("--krillion",g.question) } else {
+        "Choose one short uncommon correct answer in a curated quiz list. Quiz data: ${q(g.question)}. Immediately call propose with one step tool answer and arg the exact answer. Only one step, no explanations."
+    }
+    g.phase="krill thinking"
+    g.wait=now()
+    g.retries+=1
+    if g.brain.len()>0 {
+        let _=rt_poll(mut g.brain[0])
+        if g.brain[0].phase==14 && g.brain[0].calls<8 && rt_turn(mut g.brain[0],task) { return }
+        close_worker(mut g.brain)
+    }
+    let .Some(c)=rt_start(Binding {provider:"RealTalk",model:REALTIME},g.scratch,task) else {
+        game_end(mut g,"Cannot start RealTalk"); return
+    }
+    g.brain.push(move c)
+}
+fn krill_answer(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
+    let answer=g.answers.remove(0) ?? ""
+    if answer.is_empty() { game_end(mut g,"No verified answer");return }
+    g.proposal=answer.clone()
+    game_line(mut g,"RealTalk · ${g.round}/7",answer)
+    web_step(mut g,"url","","krill verify")
+}
+fn krill_scan(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
+    if now()-g.stamp>41000000 {
+        game_line(mut g,"Last game view",krill_excerpt(g.current))
+        game_end(mut g,"No next daily prompt or score");return
+    }
+    web_step(mut g,"url","","krill site")
+}
+fn krill_tick(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
+    let step=g.phase.clone()
+    let ids=g.web.ids.clone()
+    let text=g.web.text.clone()
+    if g.mode!="krillion" || g.web.game!="krillion" { game_end(mut g,"Invalid game mode");return }
+    if step=="krill loaded" {
+        g.stamp=now()
+        web_step(mut g,"url","","krill entry")
+        return
+    }
+    if (step=="krill entry" || step=="krill site" || step=="krill verify") && text!=PILOT_KRILLION {
+        game_end(mut g,"Left the Krillion daily game");return
+    }
+    if step=="krill entry" {
+        web_step(mut g,"xpath","//button[normalize-space(.)='Got it']","krill welcome");return
+    }
+    if step=="krill welcome" {
+        if ids.len()==1 {click_one(mut g,"krill welcome closed");return}
+        later(mut g,"krill home",100);return
+    }
+    if step=="krill welcome closed" {later(mut g,"krill home",150);return}
+    if step=="krill home" {find_one(mut g,"body","krill body");return}
+    if step=="krill body" {
+        if ids.len()!=1 {game_end(mut g,"Daily game unavailable");return}
+        g.body=ids[0].clone()
+        web_step(mut g,"text",ids[0],"krill preflight");return
+    }
+    if step=="krill preflight" {
+        let low=std.text.ascii_lower_str(text)
+        if now()-g.stamp>12000000 {game_end(mut g,"Could not verify solo daily game");return}
+        if low.contains("got it") {
+            web_step(mut g,"xpath","//button[normalize-space(.)='Got it']","krill welcome");return
+        }
+        if low.contains("daily") && low.contains("begin dive") && low.contains("seven prompts") {
+            web_step(mut g,"xpath","//main//button[normalize-space(.)='Begin dive']","krill begin");return
+        }
+        later(mut g,"krill home",220);return
+    }
+    if step=="krill begin" {
+        game_line(mut g,"Krillion","Daily solo · 7 prompts")
+        click_one(mut g,"krill started");return
+    }
+    if step=="krill started" || step=="krill next clicked" {
+        g.stamp=now()
+        later(mut g,"krill scan",180);return
+    }
+    if step=="krill scan" {krill_scan(mut g);return}
+    if step=="krill site" {find_one(mut g,"main","krill main");return}
+    if step=="krill main" {
+        if ids.len()!=1 {later(mut g,"krill scan",140);return}
+        g.board=ids[0].clone()
+        web_step(mut g,"text",ids[0],"krill scene");return
+    }
+    if step=="krill scene" {
+        g.current=text.clone()
+        let low=std.text.ascii_lower_str(text)
+        if g.sent && !g.confirmed && !text.trim().is_empty() {
+            g.confirmed=true
+            game_line(mut g,"Game response",krill_excerpt(text))
+        }
+        if g.round==7 && g.moves.len()==7 && g.sent {
+            let points=krill_score(low)
+            if !points.is_empty() {
+                game_line(mut g,"Score",krill_excerpt(text))
+                game_end(mut g,"Daily score · $points points · 7/7");return
+            }
+        }
+        if g.round>0 && g.sent && krill_finished(low) {
+            game_line(mut g,"Score",krill_excerpt(text))
+            game_end(mut g,"Daily score · ${g.moves.len()}/7 prompts answered");return
+        }
+        if low.contains("begin dive") || text.trim().is_empty() {later(mut g,"krill scan",180);return}
+        if low.contains("create an account") || low.contains("sign in") || low.contains("enter your name") {
+            game_end(mut g,"Stopped before registration");return
+        }
+        if g.sent && (low.contains("next") || low.contains("results") || low.contains("continue") ||
+          low.contains("surface") || low.contains("finish") || low.contains("score")) {
+            web_step(mut g,"xpath",KRILL_NEXT,"krill next");return
+        }
+        find_one(mut g,KRILL_FIELD,"krill field");return
+    }
+    if step=="krill next" {
+        if ids.len()==1 {
+            game_line(mut g,"Round ${g.round} result",krill_excerpt(g.current))
+            click_one(mut g,"krill next clicked");return
+        }
+        find_one(mut g,KRILL_FIELD,"krill field");return
+    }
+    if step=="krill field" {
+        if ids.len()!=1 {
+            if g.frames==0 && now()-g.stamp>2500000 {
+                game_line(mut g,"Waiting for the next prompt",krill_excerpt(g.current))
+                g.frames+=1
+            }
+            later(mut g,"krill scan",200);return
+        }
+        g.choice=ids[0].clone()
+        find_one(mut g,"main h1,main h2,main [role='heading']","krill heading found");return
+    }
+    if step=="krill heading found" {
+        if ids.len()==1 {web_step(mut g,"text",ids[0],"krill heading");return}
+        g.phase="krill fallback";return
+    }
+    if step=="krill heading" || step=="krill fallback" {
+        let question=krill_prompt(g.current,if step=="krill heading" { text } else { "" })
+        if question.is_empty() {later(mut g,"krill scan",150);return}
+        if question==g.question {
+            if g.sent && g.answers.len()>0 && krill_retry(std.text.ascii_lower_str(g.current)) &&
+               now()-g.wait>450000 && now()-g.stamp<21000000 {
+                game_line(mut g,"Try another",krill_excerpt(g.current))
+                krill_answer(mut g);return
+            }
+            later(mut g,"krill scan",230);return
+        }
+        if g.round>=7 {later(mut g,"krill scan",200);return}
+        g.round+=1
+        g.question=question.clone()
+        g.frames=0
+        g.sent=false
+        g.retries=0
+        g.stamp=now()
+        g.answers=[]
+        game_line(mut g,"Prompt ${g.round}/7",question)
+        krill_ask(mut g);return
+    }
+    if step=="krill thinking" {
+        let r=poll_answer(mut g.brain[0],Binding {provider:"RealTalk",model:REALTIME})
+        if r.is_empty() && now()-g.wait<7500000 {return}
+        if r=="ready" {g.answers=krill_choices(g.brain[0].answer)}
+        if g.answers.len()==0 {
+            game_line(mut g,"Retry",if r.is_empty() { "Model timeout" } else if r=="ready" { "Invalid proposal" } else {r.clone()})
+            if g.retries>=4 || now()-g.stamp>18000000 {game_end(mut g,"RealTalk did not propose an answer");return}
+            close_worker(mut g.brain)
+            krill_ask(mut g);return
+        }
+        krill_answer(mut g);return
+    }
+    if step=="krill verify" {
+        web_step(mut g,"text",g.board.clone(),"krill same prompt");return
+    }
+    if step=="krill same prompt" {
+        if !text.contains(g.question) || now()-g.stamp>23500000 {game_end(mut g,"Prompt changed before entry");return}
+        find_one(mut g,KRILL_FIELD,"krill verify field");return
+    }
+    if step=="krill verify field" {
+        if ids.len()!=1 || ids[0]!=g.choice {game_end(mut g,"Answer field changed");return}
+        web_step(mut g,"input",ids[0],"krill read field");return
+    }
+    if step=="krill read field" {
+        if !text.is_empty() {
+            if !g.sent || g.moves.len()==0 || text!=g.moves[g.moves.len()-1] {game_end(mut g,"Answer field edited");return}
+            web_step(mut g,"clear",g.choice.clone(),"krill type");return
+        }
+        g.phase="krill type";return
+    }
+    if step=="krill type" {
+        if !pilot_type(mut g.web,g.dir,g.choice.clone(),g.proposal.clone()) {game_end(mut g,"Cannot type answer");return}
+        g.phase="krill typed";return
+    }
+    if step=="krill typed" {web_step(mut g,"input",g.choice.clone(),"krill confirm input");return}
+    if step=="krill confirm input" {
+        if text!=g.proposal || now()-g.stamp>24000000 {game_end(mut g,"Answer changed before submission");return}
+        web_step(mut g,"xpath",KRILL_SUBMIT,"krill submit");return
+    }
+    if step=="krill submit" {
+        if ids.len()>1 {game_end(mut g,"Ambiguous answer action");return}
+        if ids.len()==1 {click_one(mut g,"krill submitted");return}
+        web_step(mut g,"returnAnswer",g.choice.clone(),"krill submitted");return
+    }
+    if step=="krill submitted" {
+        if g.moves.len()<g.round { g.moves.push(g.proposal.clone()) }
+        else {g.moves[g.round-1]=g.proposal.clone()}
+        g.sent=true
+        g.confirmed=false
+        g.wait=now()
+        game_line(mut g,"Submitted ${g.round}/7",g.proposal.clone())
+        later(mut g,"krill scan",240);return
+    }
+    game_end(mut g,"Unknown daily game phase")
+}
+
+test "Krillion accepts only bounded plain answers and rejects synthetic keyboard input" {
+    let ok=Plan {steps:[action("answer","Eritrea"),action("answer","Benin"),action("answer","BENIN")]}
+    assert krill_choices(std.json.encode(ok))==["Eritrea","Benin"]
+    for a in [action("click","Next"),action("answer","Open\n"),action("answer","A\u{e007}"),action("answer","https://example.org")] {
+        let p=Plan {steps:[a.clone()]}
+        assert krill_choices(std.json.encode(p)).len()==0
+    }
+}
+test "Krillion separates the prompt, a retry and the results" {
+    let visible="Prompt 1 of 7\n25 seconds\nName a country in Europe\nType your answer\nSubmit"
+    assert krill_prompt(visible,"")=="Name a country in Europe"
+    assert krill_prompt("02 / 07\nOlympic sports\nSubmit","Olympic sports")=="Olympic sports"
+    assert krill_retry("not on the list. try again")
+    assert krill_finished("dive complete")
+    assert krill_score("depth\n1,200\nprompt 7 of 7\nscore\n300\nweather\nsee your dive")=="300"
+    assert krill_score("prompt 7 of 7\nscore\n300\nsubmit")==""
+    assert krill_score("prompt 7 of 7\nscore\ninvalid\nsee your dive")==""
+    assert !krill_finished("name a fish")
+}

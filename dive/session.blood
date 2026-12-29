@@ -6,11 +6,15 @@ struct Entry {
     event: str, detail: str, provider: str, model: str, target: str, world: World, planned_by: str
 }
 struct Agenda {
+    suspended_dest:MacState = MacState {}
     goal: str = "", plan: Plan = Plan {steps:[]}, at: u64 = 0, status: str = "Ready",
     due: u64 = 0, approved: bool = false, paused: bool = false, origin: str = "", target: str = "", latency: u64 = 0, start_us: u64 = 0,
     round: u64 = 0, inspected_pid: i32 = 0
 }
 struct Session {
+    game:MatchBot=MatchBot {}
+    show: Show = Show {}
+    paths_page:u64=0
     xo: love.Graph<str>
     dir: str
     binding: Binding
@@ -32,6 +36,10 @@ struct Session {
     tab: u64 = 0
     notice: str = "Try Studio with the five-step sample."
     planner: Vec<Child> = []
+    ears: Listening = Listening {}
+    rehearsal_folder:str = ""
+    last_project:str = ""
+    last_voice: str = ""
     speech: Vec<Child> = []
     words: str = ""
     old: Pacing = Pacing {}
@@ -149,6 +157,7 @@ fn resume_last(mut s: Session) needs { std.sys.Clock } {
     if s.stack.len() == 0 { s.notice = "No suspended tasks"; s.tick += 1; return }
     let next = s.stack.pop() ?? return
     s.job = next.clone()
+    s.dest=next.suspended_dest.clone()
     s.last_plan = s.job.latency
     s.thinking = s.job.start_us
     s.job.approved = false
@@ -181,6 +190,7 @@ fn submit(mut s: Session, goal: str) needs { IO, Mac, UI, std.sys.Clock, std.sys
     let task = text.clone()
     if active(s.job) {
         if text.starts_with("+ ") && s.job.status != "Planning" && s.job.status!="Observe" && s.stack.len() < 8 {
+            s.job.suspended_dest=s.dest.clone()
             s.stack.push(s.job.clone())
             task = text[2..text.len].trim()
             log(mut s,0,"Suspended",s.job.goal,0)

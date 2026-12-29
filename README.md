@@ -4,25 +4,55 @@ A native macOS desktop agent built with [Love](https://github.com/fire17/Love/bl
 
 [Upstream at the fork point](https://github.com/AliSharjeell/BUADive/tree/27cbdc7308e19c7efa09ddf970c5524a9607c167) · [Model and tool evidence](docs/Evidence.md) · [Live scheduling examples](flows) · [Original branch](https://github.com/fire17/BUADive/tree/main)
 
-![The original five-step task completed in Studio using RealTalk](docs/live.png)
+<img src="docs/home.png" alt="Dive with a single Start button" width="420">
 
-## Try it
+## Start
 
-1. Launch **BUA Dive Love**. It opens in **Studio**, a private set of controls inside the window. It starts with the original four-control task. Nothing is sent until you start a task or dictation.
-2. For a connected run, use **RealTalk** with an installed, authenticated RealTalk 1.18 engine. For offline operation select **Local → Validate & apply**. Select **Walkthrough → Sample → Run**. The query is submitted, Turbo flips and the counter moves by one.
-3. Follow **Flow** or select a stage. **Trace** shows up to 240 recent events. Choose an event to inspect it, then **Restore state** when idle in Studio. This restores the simulated controls. The history and physical Mac remain unchanged.
-4. Open **Inside**. Click a path for its value and graph metadata. The tile grid shows the last observed change in the rendered Studio controls. **Models** compares published Windows measurements with the current selection.
-5. Try **Local → Validate & apply**, then enter `draw house; increment; toggle; done`. Use **Rollback** during the run. The accepted plan retains its original planner and the next request uses the restored one. Switch the pacing to **Full speed** or load [Adaptive.love](flows/Adaptive.love).
+Launch **BUA Dive Love**, press **Start** and speak English or Hebrew. Your Mac may ask for microphone access. The default target is the Mac. The separate dictation profile disables the keyboard gate. Dive leaves Caps Lock and standalone RealTalk settings alone.
 
-![Live Love graph with the current subscribers and eight changed tiles](docs/inside.png)
+| Say | Or say | What happens |
+| --- | --- | --- |
+| Open Calculator | פתח מחשבון | Launch a recognized local app directly |
+| Show activity | תראה לי מה קורה | Open the independent Activity window. ⌘I toggles it |
+| Start the demo | תפעיל דמו | Create a project in Downloads and review generated artwork with RealTalk |
+| Open PDF | פתח מסמך | Open the most recent illustrated PDF |
+| Look at my screen | תסתכל על המסך | Preview the main display locally. macOS may require Screen Recording access |
+| Share frame | שתף תמונה | Send only the pending image for a description |
+| Approve once | אשר פעם אחת | Approve one pending Mac step |
+| Share labels | שתף כפתורים | Give the current provider the inspected buttons for one follow-up |
+| Play chess | שחק שחמט | Start a guest browser for the Martin computer opponent only |
+| Play Krillion | שחק קריליון | Play a solo daily dive in a guest browser |
+| Cancel | בטל | Cancel a task and keep listening |
+| Stop | עצור | End the task and listening. Esc works while Dive has focus |
+
+**Activity** holds the controls, provider selection, live events, Love paths and model comparison. Close it to keep working by voice. **Trace** keeps 240 recent events. **Inside** shows stored values. Events may contain private data.
+
+**Studio** is an isolated test target in Activity. Select Studio and Validate & apply, then Sample and Run. Try a provider change during a Studio task, then Rollback. Restore state replays the simulated Studio controls. It cannot undo physical changes to the Mac.
+
+![Live Love graph](docs/inside.png)
+
+## Visual demo
+
+RealTalk selects a tree count and door finish. Love generates editable SVG and Excalidraw shapes. RealTalk reviews the drawing, then Love constructs the house in Sculta. The local Sculta CLI returns GLB and a rendered preview. Another vision turn checks the result before assembling an embedded Excalidraw board. The model writes five short paragraphs from that board. Dive exports PDF, Markdown and DOCX. Inspect Events.jsonl for timings. This project is specific to a cottage. It never uploads documents or sends messages.
+
+## Games
+
+A dedicated ChromeDriver guest session uses visible controls. It never attaches to an existing profile. Against Martin, Love reconstructs positions from piece classes, asks Stockfish for legal candidates and gives them to RealTalk for selection. It checks the site and position, uses the board’s move target and verifies both moves. Browser changes or dialogs can halt a run. The CLI accepts a new folder path with `--play-bot` or `--daily`. A game writes Game.jsonl. Legacy `--chess` and `--krillion` request advice only.
+
+## External tools
+
+- Sign in to RealTalk 1.18. For images install the separate rtvision host in the application Resources directory or set DIVE_RTVISION to its absolute path. The host wraps the 1.18 picture API. It reads a bounded, approved PNG in a temporary directory. Voice, text and local desktop commands work independently of this Python integration.
+- For the demo install Node 18+, sculta-3d 0.4.7, rsvg-convert and pandoc. Set DIVE_SCULTA to the absolute path to sculta-3d/bin/sculta.mjs or put the full package under Resources/sculta-3d. An optional Resources/Afterglow.mp3 plays with afplay.
+- Games use Google Chrome and [ChromeDriver matched to Chrome](https://developer.chrome.com/docs/chromedriver/downloads/version-selection). Chess also needs [Stockfish](https://github.com/official-stockfish/Stockfish/releases/tag/sf_19). Set DIVE_DRIVER and DIVE_FISH, or install chromedriver and stockfish in Resources/tools or a supported local executable directory.
+- The packaged test on this Mac includes the vision host and some local tools. Providers, OS permissions, Chrome and matching versions remain prerequisites. The source tree does not bundle external executables.
 
 ## Working with the agent
 
 - Use **Pause** and **Resume** to hold dispatch. Enter a new task to replace the remaining actions. Prefix it with `+ ` to interrupt a running batch and resume afterwards. Up to eight tasks can be suspended. `scratch that` resumes a suspended task. **Stop** or Esc in the app cancels work and closes dictation.
 - **Local** accepts a small grammar, including `type Love; submit; increment`, `צייר בית`, `פתח מחשבון`, `open Downloads` and `search Love language`. Studio simulates actions. Each model receives the appropriate tool inventory for the selected target.
-- **My Mac** requires **Validate & apply**. Try `open Calculator; wait 500; read` with Local. Review each action individually. The Mac adapter supports approved application launches, HTTPS URLs, web search, Downloads, listing apps or Downloads names, AX button inspection, pressing a uniquely named button, typing, scrolling, Return and Tab. Input is tied to an app process. Some operations require macOS Accessibility permission. Posted input is a receipt from the OS and may have no visible effect.
-- Remote Mac planning stops at the first inspection and discards any predictions that follow it. A remote Mac batch ending in `inspect_ui` can ask for another turn. **Review labels before sending** previews the goal, application, completed tool names and observed button labels. You may decline. Each follow-up has its own action reviews. Up to three follow-ups are allowed. No screenshot is sent.
-- **Dictate** asks before using the microphone. It uses RealTalk's transcription service even with Local selected. Partial text is displayed. Final phrases go to the selected planner. Say `stop` or `עצור` to cancel. Turn dictation off to keep a Local session offline.
+- Switching targets in Activity requires **Validate & apply**. Try `open Calculator; wait 500; read` with Local. Review each model-planned action individually. The Mac adapter supports approved application launches, HTTPS URLs, web search, Downloads, listing apps or Downloads names, AX button inspection, pressing a uniquely named button, typing, scrolling, Return and Tab. Input is tied to an app process. Some operations require macOS Accessibility permission. Posted input is a receipt from the OS and may have no visible effect.
+- Remote Mac planning stops at the first inspection and discards any predictions that follow it. A remote Mac batch ending in `inspect_ui` can ask for another turn. **Review labels before sending** previews the goal, application, completed tool names and observed button labels. You may decline. Each follow-up has its own action reviews. Up to three follow-ups are allowed. Label sharing sends no screenshot.
+- **Start** and **Dictate** enable the microphone. It uses RealTalk's transcription service even with Local selected. Partial text is displayed. Final phrases go to the selected planner. Say `stop` or `עצור` to cancel. Turn dictation off to keep a Local session offline.
 - **Copy JSON** includes task text, observations and Studio state. Inspect it before sharing. Remote planning sends task text and context to the selected provider. Provider programs use their own credentials, policies and network. A warm session can retain earlier context until retired.
 
 ## What changes live
@@ -49,7 +79,7 @@ MACOSX_DEPLOYMENT_TARGET=14.4 lovec build --release --target macos-arm64 dive.ma
 ./target/Dive --demo
 ```
 
-Run `--integration` from the repository root so it can read the sample policies. The UI check opens a window briefly. `--demo` uses Local. Run without flags for the regular interface. See the [live service checks](docs/Evidence.md#reproduce-the-service-checks) before opting into networked tests.
+The packaged `--integration` check reads its bundled sample policies. Run the standalone binary from the repository root so it can find the same policies. The UI check opens a window briefly. `--demo` uses Local. Run without flags for the regular interface. See the [live service checks](docs/Evidence.md#reproduce-the-service-checks) before opting into networked tests.
 
 ### Package a local app
 
@@ -72,6 +102,6 @@ open "$APP"
 
 ## Scope
 
-This is a working macOS port of the planning, live graph, controls and a subset of desktop tools. Windows and Linux backends, general screen vision, arbitrary drawing and 3D authoring, global overlay and shortcuts, automatic retries across providers, MCP, the installer and updater remain upstream. Studio draws two simple shapes. Its tile diff watches its own controls. The full upstream demo sequence has not been reproduced.
+Apple Silicon macOS test build. Windows, Linux, general drawing and 3D editing, the global overlay, arbitrary browser automation, full cross-provider failover and upstream MCP are outside this port. The dedicated project and game state machines use RealTalk. Normal planner, target and scheduling bindings can change while Dive runs. The standalone Agent Wayz Love viewer follows development of this port. Activity follows the running app.
 
 [MIT](LICENSE) · [Love runtime license](vendor/love/LICENSE) · [Flow license](vendor/flow/LICENSE)

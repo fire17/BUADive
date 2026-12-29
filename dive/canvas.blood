@@ -1,0 +1,118 @@
+namespace dive
+
+// Both exports use the same ordered part list. The model can choose the
+// three door finishes and tree count, but cannot inject Sculta expressions.
+@derive(std.Json)
+struct ScultaPart { name:str, group:str, shape:str, finish:str }
+@derive(std.Json)
+struct ScultaModel { engine:str="sculta-3d", unit:str="m", yaw:i64=17, parts:Vec<ScultaPart> = [] }
+
+const FINISHES:[str;16]=[
+    "mat(\"honey\",color=(1,0.75,0.36),emissive=(0.52,0.4,0.16))",
+    "mat(\"tile\",color=(0.87,0.21,0.19),emissive=(0.1,0.03,0.02))",
+    "mat(\"eaves\",color=(0.64,0.19,0.15),emissive=(0.16,0.05,0.04))",
+    "mat(\"cream\",color=(1,0.97,0.88),emissive=(0.53,0.51,0.47))",
+    "mat(\"glass\",color=(0.19,0.5,0.6),emissive=(0.06,0.14,0.18))",
+    "mat(\"navy\",color=(0.12,0.38,0.45),emissive=(0.035,0.10,0.13))",
+    "mat(\"teal\",color=(0.045,0.64,0.55),emissive=(0.015,0.2,0.18))",
+    "mat(\"grass\",color=(0.54,0.8,0.38),emissive=(0.03,0.06,0.02))",
+    "mat(\"pine\",color=(0.08,0.49,0.38),emissive=(0.02,0.16,0.12))",
+    "mat(\"brick\",color=(0.83,0.32,0.21),emissive=(0.28,0.11,0.08))",
+    "mat(\"sun\",color=(1,0.84,0.36),emissive=(0.47,0.36,0.13))",
+    "mat(\"coral\",color=(1,0.53,0.36),emissive=(0.46,0.22,0.14))",
+    "mat(\"rose\",color=(0.97,0.39,0.3),emissive=(0.36,0.16,0.13))",
+    "mat(\"moss\",color=(0.32,0.65,0.34),emissive=(0.01,0.03,0.01))",
+    "mat(\"earth\",color=(0.58,0.38,0.29),emissive=(0.17,0.11,0.08))",
+    "mat(\"paver\",color=(0.94,0.8,0.55),emissive=(0.18,0.15,0.09))"
+]
+fn add_part(mut g:ScultaModel,group:str,name:str,m:u64,shape:str) {
+    g.parts.push(ScultaPart {name:"${group}_$name",group:group.clone(),shape:shape.clone(),finish:FINISHES[m]})
+}
+fn block(mut g:ScultaModel,group:str,name:str,m:u64,dims:str,at:str) {
+    add_part(mut g,group,name,m,"box($dims,at=($at))")
+}
+
+fn cottage(door:u64,trees:u64) -> ScultaModel {
+    let g=ScultaModel {}
+    add_part(mut g,"Garden","soil",14,"box(7.96,6.56,0.3) | bevel(vertical,0.23,6) | move(0,0,-0.35)")
+    add_part(mut g,"Garden","lawn",7,"box(8,6.6,0.2) | bevel(vertical,0.25,6) | move(0,0,-0.1)")
+    add_part(mut g,"Garden","shade",13,"box(5.37,4.23,0.016) | bevel(vertical,0.71,5) | move(-0.1,-0.07,0)")
+    block(mut g,"House","foundation",14,"4.72,3.62,0.26","0,0,0.13")
+    add_part(mut g,"House","wall",0,"extrude2d([(-2.3,0.26),(2.3,0.26),(2.3,2.9),(0,4.4),(-2.3,2.9)],-1.75,1.75) | rot(90,0,0)")
+    for side in [-1i64,1] {
+        let group=if side<0 { "West" } else { "East" }
+        let pitch=side*33
+        let center=side*131
+        add_part(mut g,group,"eaves",2,"box(3.23,4.12,0.16) | rot(0,$pitch,0) | move($center/100,0,3.62)")
+        add_part(mut g,group,"tiles",1,"box(3.27,4.21,0.16) | rot(0,$pitch,0) | move($center/100,0,3.79)")
+        for i in 0..15i64 {
+            add_part(mut g,group,"rib$i",1,"cyl(0.069,3.27,segs=8,axis=x) | rot(0,$pitch,0) | move($center/100,${i*29-203}/100,3.88)")
+        }
+        for j in [-1i64,1] { block(mut g,group,if j<0 {"frontpost"} else {"backpost"},3,"0.14,0.15,2.57","${side*226}/100,${j*172}/100,1.54") }
+        let x=side*139
+        block(mut g,group,"shutters",8,"1.38,0.13,1.08","$x/100,-1.79,1.57")
+        block(mut g,group,"frame",3,"1.04,0.16,1.25","$x/100,-1.87,1.59")
+        block(mut g,group,"panes",4,"0.86,0.08,1.05","$x/100,-1.93,1.59")
+        block(mut g,group,"mullion",3,"0.06,0.05,1.05","$x/100,-1.99,1.59")
+        block(mut g,group,"cross",3,"0.86,0.05,0.06","$x/100,-1.99,1.59")
+        block(mut g,group,"sill",6,"1.21,0.31,0.11","$x/100,-1.91,0.94")
+        for j in 0..4i64 {
+            let px=x-51+j*34
+            add_part(mut g,group,"shrub$j",8,"icosphere(0.255,subdiv=1) | scale(1,1,1.36) | move($px/100,-2.1,0.335)")
+            add_part(mut g,group,"flower$j",if j%2==0 {12} else {10},"icosphere(0.103,subdiv=1) | move($px/100,-2.21,0.652)")
+        }
+        // Additional side windows remain visible when the GLB is rotated.
+        let y=side*76
+        block(mut g,group,"bay",3,"0.14,0.87,1.16","2.33,$y/100,1.61")
+        block(mut g,group,"light",4,"0.07,0.68,0.98","2.41,$y/100,1.61")
+        block(mut g,group,"bar",3,"0.05,0.06,0.98","2.46,$y/100,1.61")
+        block(mut g,group,"rail",3,"0.05,0.68,0.06","2.46,$y/100,1.61")
+        block(mut g,group,"ledge",6,"0.25,0.98,0.09","2.37,$y/100,1.00")
+    }
+    add_part(mut g,"Roof","ridge",1,"cyl(0.188,4.29,segs=14,axis=y) | move(0,0,4.65)")
+    block(mut g,"Roof","chimney",9,"0.58,0.58,1.49","1.4,0.55,4.03")
+    block(mut g,"Roof","crown",2,"0.74,0.74,0.19","1.4,0.55,4.86")
+    for k in 0..3u64 { block(mut g,"Roof","band$k",11,"0.6,0.6,0.049","1.4,0.55,${411+k*23}/100") }
+    add_part(mut g,"Loft","frame",3,"cyl(0.389,0.12,segs=32,axis=y) | move(0,-1.79,3.22)")
+    add_part(mut g,"Loft","vent",5,"cyl(0.311,0.061,segs=32,axis=y) | move(0,-1.87,3.22)")
+    for k in 0..3u64 { block(mut g,"Loft","slat$k",3,"0.55,0.05,0.045","0,-1.918,${308+k*14}/100") }
+    block(mut g,"Entry","arch",3,"1.12,0.2,2.14","0,-1.81,1.33")
+    block(mut g,"Entry","door",if door==5 || door==11 {door} else {6},"0.92,0.11,2.02","0,-1.95,1.27")
+    block(mut g,"Entry","light",5,"0.58,0.05,0.54","0,-2.02,1.74")
+    add_part(mut g,"Entry","handle",10,"icosphere(0.083,subdiv=1) | move(0.28,-2.05,1.05)")
+    block(mut g,"Entry","step",3,"1.38,0.6,0.26","0,-2.09,0.13")
+    for i in 0..2u64 { block(mut g,"Garden","paver$i",15,"1.06,0.32,0.07","0,-${263+i*42}/100,0.035") }
+    let count=if trees>4 {4u64} else {trees}
+    for i in 0..count {
+        let group="Pine$i"
+        let x=if i==0 { "-3.23" } else if i==2 { "-3.44" } else { "3.11" }
+        let y=if i==0 { "1.05" } else if i==1 { "1.72" } else { "-1.09" }
+        let size=if i<2 { 100u64 } else { 69u64 }
+        add_part(mut g,group,"shadow",13,"cyl(0.66*$size/100,0.021,segs=16) | move($x,$y,0)")
+        add_part(mut g,group,"trunk",14,"cyl(0.128,1,segs=9) | move($x,$y,0.5)")
+        for k in 0..3u64 {
+            add_part(mut g,group,"layer$k",if k==1 {6} else {8},"cone(${74-k*12}/100,0.02,1.32,segs=8,z0=${64+k*64}/100) | scale($size/100,$size/100,$size/100) | move($x,$y,0)")
+        }
+    }
+    for j in 0..14i64 {
+        let x=j*55-359
+        if x < -70 || x>70 {
+            block(mut g,"Garden","stem$j",8,"0.07,0.07,0.2","$x/100,-2.77,0.1")
+            add_part(mut g,"Garden","bloom$j",if j%2==0 {10} else {3},"icosphere(0.087,subdiv=0) | move($x/100,-2.77,0.23)")
+        }
+    }
+    g
+}
+
+fn sculta_source(g:ScultaModel) -> str {
+    let out="# BUA Dive  /  Sculta     ·     metres, Z axis up\n# sculta eval --strict --scene -o Cottage.glb --render Sculta.png --view iso --size 1600 Cottage.sculta\nangle = ${g.yaw}\n"
+    for p in g.parts {
+        out.push("${p.name} = ${p.shape} | rot(0,0,angle) | ${p.finish} | group(${std.json.encode(p.group)})\n")
+    }
+    out
+}
+fn scene(folder:str,door:u64,trees:u64) needs {std.sys.Fs} fails {std.sys.IoError} {
+    let g=cottage(door,trees)
+    std.sys.write_text("$folder/Cottage.json",std.json.encode(g))?
+    std.sys.write_text("$folder/Cottage.sculta",sculta_source(g))?
+}

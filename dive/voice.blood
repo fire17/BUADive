@@ -1,0 +1,181 @@
+namespace dive
+
+fn phrase_key(text:str) -> str {
+    let value=std.text.ascii_lower_str(text.trim())
+    while value.ends_with(".") || value.ends_with(",") || value.ends_with("!") || value.ends_with("?") {
+        value=value[0..value.len-1].trim()
+    }
+    value
+}
+fn intent(text:str) -> str {
+    match phrase_key(text) {
+        "play chess" | "play martin" | "start chess" | "play chess against martin" | "שחק שחמט" | "תשחק שחמט" | "תתחיל שחמט" | "שחק נגד מרטין" => "chess",
+        "play krillion" | "start krillion" | "play krill ion" | "שחק קריליון" | "תשחק קריליון" => "krillion",
+        "stop" | "stop listening" | "mic off" | "עצור" | "תעצור" | "כבה מיקרופון" | "תפסיק להקשיב" => "stop",
+        "cancel" | "decline" | "no" | "cancel task" | "בטל" | "תבטל" | "לא" => "cancel",
+        "pause" | "hold" | "השהה" | "הפסקה" => "pause",
+        "resume" | "continue" | "המשך" | "תמשיך" => "resume",
+        "show activity" | "show the activity" | "show trace" | "show me what you are doing" | "open inspector" | "תראה לי מה קורה" | "הצג מעקב" | "הצג פעילות" | "פתח פעילות" | "פתח מעקב" => "inspect",
+        "hide activity" | "close inspector" | "הסתר מעקב" | "סגור מעקב" => "hide",
+        "start demo" | "run demo" | "start the demo" | "run the demo" | "demo" | "draw a house" | "build a house" | "draw a cottage" | "start sculta" | "צייר בית" | "תצייר בית" | "צייר לי בית" | "תצייר לי בית" | "הפעל דמו" | "תפעיל דמו" | "תריץ את הדמו" | "תריץ דמו" | "התחל דמו" | "התחל את הדמו" | "תתחיל את הדמו" | "תפעיל את הדמו" | "דמו" => "demo",
+        "see screen" | "look at the screen" | "what's on my screen" | "what is on my screen" | "look at my screen" | "see my screen" | "read screen" | "צלם מסך" | "מה על המסך" | "מה יש על המסך" | "תסתכל על המסך" => "see",
+        "share frame" | "share the frame" | "send frame" | "share screen" | "שתף תמונה" | "שתף מסך" | "שלח תמונה" => "transmit",
+        "approve once" | "allow once" | "אשר פעם אחת" | "מאשר פעם אחת" => "approve",
+        "share labels" | "שתף כפתורים" | "שתף תוויות" => "share",
+        "open project" | "open folder" | "פתח תיקייה" | "פתח פרויקט" => "folder",
+        "open pdf" | "open the pdf" | "פתח מסמך" | "פתח את המסמך" | "פתח את הקובץ" => "pdf",
+        "show model" | "show sculta" | "הצג מודל" => "sculta",
+        "play music" | "play lo-fi" | "נגן מוזיקה" | "תנגן מוזיקה" => "music",
+        "stop music" | "עצור מוזיקה" => "quiet",
+        "switch to local" | "use local" | "עבור למקומי" => "provider1",
+        "switch to realtalk" | "switch to real talk" | "use realtalk" | "use real talk" | "עבור לרילטוק" => "provider0",
+        "undo switch" | "rollback" | "בטל החלפה" => "undo",
+        "walkthrough" | "slow down" | "לאט" => "slow",
+        "full speed" | "מהירות מלאה" => "fast",
+        "show map" | "open agent wayz" | "show project map" | "פתח מפה" | "הצג מפה" => "map",
+        "help" | "עזרה" => "help",
+        _ => "task"
+    }
+}
+fn shortcut(text:str) -> Option<Action> {
+    let a=command(phrase_key(text))
+    if desktop(a) && (a.tool=="open_app" || a.tool=="open_folder") { return .Some(a) }
+    .None
+}
+fn capture_display(mut s:Session) needs {Mac,UI,IO,std.sys.Fs,std.sys.Clock} fails {love.Error} {
+    if active(s.job) || s.show.busy { s.notice="Cancel current work first";s.tick+=1;return }
+    if s.binding.provider!="RealTalk" { s.notice="Say “Use RealTalk” first";s.tick+=1;return }
+    close_worker(mut s.show.music)
+    close_worker(mut s.planner)
+    s.show=Show {start:now(),since:now(),model:s.binding.model.clone(),busy:true}
+    s.run+=1
+    s.job=Agenda {status:"Live",origin:s.show.model.clone()}
+    s.tab=4
+    show_log(mut s,0,"Reading main display","Local preview only")?
+    program(mut s,"screencapture",["-x","-D","1","-t","png","${s.dir}/window-${s.run}.png"],20)?
+}
+
+fn voice(mut sh:Shell,mut s:Session,mut draft:Binding,text:str) needs {Mac,UI,IO,Desk,Alert,std.sys.Fs,std.sys.Clock} fails {love.Error,std.sys.IoError} {
+    let id=intent(text)
+    s.last_voice=text.clone()
+    log(mut s,0,"Voice",text,0)
+    if id=="stop" { act(mut sh,mut s,mut draft,id)?;return }
+    if s.game.active && id!="inspect" && id!="hide" {
+        if id=="cancel" { game_stop(mut s.game);cancel(mut s,"Game cancelled");return }
+        if id=="pause" || id=="resume" {
+            if s.game.hold!=(id=="pause") { act(mut sh,mut s,mut draft,"pause")? }
+        }
+        return
+    }
+    if id=="cancel" {
+        if s.show.busy {
+            if s.show.folder.is_empty() { s.show.image="" }
+            end_show(mut s,"Stopped","Cancelled")?
+        } else { cancel(mut s,"Cancelled") }
+        return
+    }
+    if id=="help" { s.notice="Try “Open Calculator” or “Start demo”";return }
+    if id=="inspect" || id=="hide" { toggle_inspector(mut s,sh,id=="inspect");return }
+    if id=="map" {
+        let tool="${parent_dir(parent_dir(parent_dir(resource())))}/Agent Wayz Love/Open Agent Wayz.app"
+        if exists(tool) { let _=Desk.openFile(workspace(),ns(tool)) }
+        else { s.notice="Agent Wayz Love is not installed beside Dive" }
+        return
+    }
+    if id=="quiet" { close_worker(mut s.show.music);s.notice="Music stopped";return }
+    if id=="music" {
+        let music="${resource()}/Afterglow.mp3"
+        if exists(music) && s.show.music.len()==0 && spawn("afplay",["-v","0.26",music],s.dir) is .Some(c) {
+            s.show.music.push(move c)
+            s.notice="Playing Afterglow"
+        }
+        return
+    }
+    if id=="pause" || id=="resume" {
+        if (s.show.busy || active(s.job)) && s.job.paused!=(id=="pause") { act(mut sh,mut s,mut draft,"pause")? }
+        return
+    }
+    // Commands granting one-time permission are accepted only while the
+    // corresponding prompt is active. No approval carries across requests.
+    if id=="transmit" {
+        if s.show.step==21 && s.show.busy && !s.show.hold { act(mut sh,mut s,mut draft,id)? }
+        return
+    }
+    if id=="approve" {
+        if s.job.status=="Review" && !s.job.paused && s.job.at<s.job.plan.steps.len() {
+            if s.job.plan.steps[s.job.at].arg.len>180 { s.notice="Long action. Review full text in Activity";toggle_inspector(mut s,sh,true);return }
+            s.job.approved=true
+            s.job.status="Running"
+            s.job.due=now()
+            log(mut s,2,"Voice approval","One action",0)
+        }
+        return
+    }
+    if id=="share" {
+        if s.job.status=="Observe" && !s.job.paused { let labels=s.xo.peek("view.last") ?? ""; propose_again(mut s,labels)? }
+        return
+    }
+    if s.show.busy { s.notice="Say “Cancel” to stop this project";return }
+    if id=="chess" || id=="krillion" {
+        if active(s.job) || s.binding.provider!="RealTalk" || s.binding.model!=REALTIME {
+            s.notice="Finish the current task and select RealTalk";return
+        }
+        let folder=if s.rehearsal_folder.is_empty() { "${unpack(IO.home())}/Downloads/Dive-Game-${now()}" } else { s.rehearsal_folder.clone() }
+        let created=try { std.sys.Fs.create_dir(folder)?;true } catch { _=>false }
+        if !created { s.notice="Check Downloads access";return }
+        close_worker(mut s.planner)
+        s.run+=1
+        s.job=Agenda {origin:REALTIME,target:"Mac",status:"Game",goal:text.clone()}
+        s.tab=1
+        begin_bot(mut s.game,folder,id,s.dir)
+        if !s.game.active { s.job.status="Stopped" }
+        s.notice=if s.game.active { "Starting" } else { s.game.last.clone() }
+        log(mut s,0,"Game",s.notice.clone(),0)
+        return
+    }
+    if id=="demo" {
+        let folder=if s.rehearsal_folder.is_empty() { "${unpack(IO.home())}/Downloads/Dive-${now()}" } else { s.rehearsal_folder.clone() }
+        let _=try { show_start(mut s,folder)?;true } catch { _=>{ s.notice="Cannot create project in Downloads";false } }
+        return
+    }
+    if id=="see" { UI.set(sh.input,ns(ORIGINAL_TASK));capture_display(mut s)?;return }
+    if id=="pdf" || id=="sculta" || id=="folder" {
+        if s.show.folder.is_empty() && s.last_project.is_empty() { s.notice="Say “Start demo” to make a project" }
+        else { act(mut sh,mut s,mut draft,id)? }
+        return
+    }
+    if id=="undo" || id=="fast" || id=="slow" { act(mut sh,mut s,mut draft,id)?;return }
+    if id.starts_with("provider") {
+        draft=s.binding.clone()
+        act(mut sh,mut s,mut draft,id)?
+        act(mut sh,mut s,mut draft,"swap")?
+        return
+    }
+    UI.set(sh.input,ns(text))
+    if s.binding.target=="Mac" && shortcut(text) is .Some(a) {
+        let start=now()
+        if active(s.job) { cancel(mut s,"New command") }
+        s.run+=1
+        let receipt=os_action(mut s.dest,a)
+        s.notice=receipt.clone()
+        s.job=Agenda{goal:text.clone(),origin:"Local",target:"Mac",status:if receipt.starts_with("Blocked") { "Stopped" } else { "Complete" }}
+        report(mut s.xo,receipt)?
+        log(mut s,3,"Direct · ${a.tool}",receipt,now()-start)
+        return
+    }
+    submit(mut s,text)?
+}
+
+test "speech routes in both languages and separates consent from tasks" {
+    assert intent("  Start the demo! ")=="demo"
+    assert intent("תצייר לי בית.")=="demo"
+    assert intent("look at my screen?")=="see"
+    assert intent("Send frame.")=="transmit"
+    assert intent("don't share frame")=="task"
+    assert intent("OK")!="approve"
+    assert intent("מאשר פעם אחת")=="approve"
+    assert intent("עצור.")=="stop"
+    assert shortcut("Open Calculator.") is .Some
+    assert shortcut("Open https://example.org") is .None
+    assert shortcut("open calculator then type") is .None
+}
