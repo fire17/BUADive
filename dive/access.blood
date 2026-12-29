@@ -1,0 +1,92 @@
+namespace dive
+
+// macOS prompts asynchronously. Track only an unanswered permission check,
+// never the contents of an interrupted command or a previously approved write.
+const MAC_CONTROL:str="Mac control enabled"
+const MAC_WAIT:str="Waiting for macOS access"
+const MAC_BLOCK:str="Blocked · Accessibility permission required"
+
+fn access_wait(s:Session)->bool {
+    s.job.status=="Access" || (s.job.status=="Contact" && s.contact.step=="access")
+}
+
+fn wait_for_access(mut s:Session,lookup:bool) needs {std.sys.Clock} {
+    if lookup && s.job.status=="Contact" && s.contact.step=="start" && !s.contact.submitted {
+        s.contact.step="access"
+    } else {
+        s.contact=Contact{}
+        s.job=Agenda{target:"Mac",origin:"Local",status:"Access"}
+    }
+    s.job.access_until=now()+120000000
+    s.job.due=now()+500000
+    s.notice=MAC_WAIT
+    log(mut s,2,"Access pending",MAC_BLOCK,0)
+}
+
+fn access_update(mut s:Session,granted:bool,at:u64) needs {std.sys.Clock} {
+    if !access_wait(s) {return}
+    if at>=s.job.access_until {
+        // An old lookup cannot resume after its deadline.
+        s.contact=Contact{}
+        s.job=Agenda{status:"Access",target:"Mac",origin:"Local"}
+        s.job.access_until=std.u64.MAX
+        s.notice="Check Accessibility in System Settings"
+        log(mut s,2,"Access expired","Request cleared",0)
+    }
+    if !granted {
+        s.job.due=at+(if s.job.access_until==std.u64.MAX {3000000u64} else {500000u64})
+        return
+    }
+    if s.job.status=="Contact" {
+        s.contact.step="start"
+        s.job.due=0
+        s.notice="Finding a contact"
+    } else {
+        s.job=Agenda{status:"Ready"}
+        s.notice=MAC_CONTROL
+    }
+    log(mut s,2,"Access granted",MAC_CONTROL,0)
+}
+
+fn show_access(mut s:Session,prompt:bool) needs {Desk,Mac,IO,std.sys.Clock} {
+    let trusted=Desk.trusted()
+    if access_wait(s) {access_update(mut s,trusted,now())}
+    else if !active(s.job) && !s.show.busy && !s.game.active {
+        if trusted {
+            s.notice=MAC_CONTROL
+            s.job=Agenda{status:"Ready"}
+            log(mut s,2,"Access granted",MAC_CONTROL,0)
+        } else {wait_for_access(mut s,false)}
+    }
+    if !trusted && prompt {
+        let options=Desk.pair(IO.maps(),Desk.flag(Desk.numbers(),true),ns("AXTrustedCheckOptionPrompt"))
+        let _=Desk.requestAccess(options)
+        if Desk.url(Desk.urls(),ns("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")) is .Some(url) {
+            let _=Desk.openURL(workspace(),url)
+        }
+    }
+}
+
+test "access grants refresh a waiting lookup but never reinstate writes" {
+    provide {std.sys.Host} {
+        let s=begin("")?
+        contact_begin(mut s,Contact{query:"Demo",text:"Example"})
+        wait_for_access(mut s,true)
+        let expires=s.job.access_until
+        access_update(mut s,false,expires-4000000)
+        assert access_wait(s) && s.notice==MAC_WAIT
+        access_update(mut s,true,expires-2000000)
+        assert s.contact.step=="start" && !s.contact.submitted && s.job.status=="Contact"
+        wait_for_access(mut s,true)
+        access_update(mut s,true,s.job.access_until)
+        assert s.contact.text.is_empty() && s.job.status=="Ready" && s.notice==MAC_CONTROL
+        s.job=Agenda{status:"Running",approved:true,plan:route("type test")}
+        wait_for_access(mut s,false)
+        access_update(mut s,true,now())
+        assert !s.job.approved && s.job.plan.steps.len()==0 && s.job.status=="Ready"
+        wait_for_access(mut s,false)
+        s.job=Agenda{status:"Cancelled"}
+        access_update(mut s,true,now())
+        assert s.job.status=="Cancelled"
+    }
+}

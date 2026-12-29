@@ -42,7 +42,7 @@ fn home_draw(mut h:Home,s:Session) needs {Mac,UI,IO} {
     box(v,if ready {316.0} else if on {298.0} else {332.0},33.0,7.0,7.0,if ready {0x00a17eu64} else {0x94a6acu64},3.5)
     let left=if ready {330.0} else if on {312.0} else {346.0}
     bold(v,left,26.0,96.0,state,13.0,if ready {TEAL} else {SUB})
-    let access=s.notice.contains("Accessibility") && error
+    let access=access_wait(s)
     let contact=if s.job.status=="Contact" {contact_display(s.contact)} else {""}
     if access {
         box(v,84.0,87.0,252.0,45.0,0xd8f3ec,14.0)
@@ -66,11 +66,11 @@ fn home_draw(mut h:Home,s:Session) needs {Mac,UI,IO} {
             box(v,119.5+i.to_f64()*8.0,110.0-size*0.5,5.0,size,if i<7 {0x50c2a6u64} else if i<16 {tint} else {0x78b8b0u64},2.5)
         }
     }
-    let title=if access {"Mac access needed"} else if frame { "Share this screen?" } else if check { review_title(s.job.plan.steps[s.job.at]) } else if s.job.status=="Observe" { "Share control labels?" }
+    let title=if access {"Waiting for macOS"} else if frame { "Share this screen?" } else if check { review_title(s.job.plan.steps[s.job.at]) } else if s.job.status=="Observe" { "Share control labels?" }
         else if s.job.paused { "Paused" } else if busy { s.notice.clone() }
         else if error { "Stopped" } else if on && !ready { "Starting voice…" } else if ready { "Go ahead" } else if idle { "What can I do?" } else { "Ready" }
     label(v,17.0,162.0,386.0,title,if title.len>24 {19.0} else {26.0},INK,0.48,true)
-    let detail=if access {"Turn on BUA Dive Love in Accessibility"} else if idle { "Try “Open Calculator” or “Start demo”" } else if frame { "“Share frame” sends this to the model" }
+    let detail=if access {"Allow BUA Dive Love in Accessibility"} else if idle { "Try “Open Calculator” or “Start demo”" } else if frame { "“Share frame” sends this to the model" }
         else if !contact.is_empty() {if s.contact.step=="found" {"Say “Send” followed by your message"} else if s.contact.step=="choose" {"Say the number or type a full name"} else {"“Send now”  ·  “שלח עכשיו”  ·  Cancel"}}
         else if check { review_target(s.job.plan.steps[s.job.at],s.dest) } else if s.job.status=="Ready" && s.show.step==22 { "Open Activity for the full observation" } else if s.job.status=="Observe" { "“Share labels” or “Cancel”" }
         else if s.game.active { s.game.last.clone() } else if busy && !s.show.busy { s.job.goal.clone() } else if s.show.busy { s.show.detail.clone() }
@@ -79,7 +79,7 @@ fn home_draw(mut h:Home,s:Session) needs {Mac,UI,IO} {
         else if !s.notice.is_empty() { s.notice.clone() }
         else if on { "Try “Start demo” or “Show activity”" } else { "English and Hebrew" }
     label(v,15.0,208.0,390.0,detail,14.0,if error {RED} else {SUB},0.05,true)
-    let help=if access {"Then repeat the command"} else if !contact.is_empty() {"Only a preview in Dive"} else if check { "“Allow action” or “Cancel”" } else if frame { "“Cancel” keeps it private" }
+    let help=if access {if s.job.status=="Contact" {"Contact lookup resumes when access is ready"} else {"Checking automatically · Esc to cancel"}} else if !contact.is_empty() {"Only a preview in Dive"} else if check { "“Allow action” or “Cancel”" } else if frame { "“Cancel” keeps it private" }
         else if on && !s.words.is_empty() && s.words!="Listening · HE / EN" { s.words.clone() } else if on { if s.last_voice.is_empty() { "English  ·  עברית" } else { s.last_voice.clone() } } else { "Voice uses online transcription" }
     label(v,21.0,233.0,378.0,help,13.0,tint,0.20,true)
     let tray=panel(v,rect(32.0,268.0,356.0,50.0),PAPER,15.0)
@@ -252,13 +252,13 @@ fn simple(dir:str,fixture:str) needs { IO,UI,Mac,Desk,Pixels,Alert,std.sys.Clock
             std.sys.Stdio.write_out("${s.job.status} · ${s.notice} · ${s.show.detail} · ${s.show.folder}\n")?
             break
         }
-        let delay=if s.job.status=="Contact" && s.speech.len()==0 {if contact_display(s.contact).is_empty() {0.035} else {0.25}} else if fixtureRun || s.game.active || s.speech.len()>0 || s.job.status=="Planning" || (s.show.busy && !s.show.hold && s.show.step!=21) || (s.job.status=="Running" && !s.job.paused) {0.016}
+        let delay=if access_wait(s) && s.speech.len()==0 && !s.show.busy && !s.game.active {0.25} else if s.job.status=="Contact" && s.speech.len()==0 {if contact_display(s.contact).is_empty() {0.035} else {0.25}} else if fixtureRun || s.game.active || s.speech.len()>0 || s.job.status=="Planning" || (s.show.busy && !s.show.hold && s.show.step!=21) || (s.job.status=="Running" && !s.job.paused) {0.016}
             else if s.dest.deadline!=0 {0.055} else if s.planner.len()>0 || s.show.music.len()>0 {0.140} else {3600.0}
         if UI.event(sh.app,std.u64.MAX,UI.after(UI.dates(),delay),mode,true) is .Some(e) {
             let id=window_action(h,sh,e)
             if id=="quit" || (fixtureRun && id=="stop") { break }
             if id=="access" {
-                if s.notice.contains("Accessibility") && s.job.status=="Stopped" && !fixtureRun {request_access(mut s)}
+                if access_wait(s) && !fixtureRun {show_access(mut s,true)}
                 continue
             }
             if id=="sendTyped" && !fixtureRun {

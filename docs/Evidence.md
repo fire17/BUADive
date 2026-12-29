@@ -30,6 +30,10 @@ The [voice setup](https://github.com/AliSharjeell/BUADive/blob/27cbdc7308e19c7ef
 | Codex | `gpt-6.3-astra` | 3,930 | 7,337 |
 | Antigravity | `gemini-4-neon` | 4,451 | 8,359 |
 
+## Signed application checks in 0.6.1
+
+macOS reported that Accessibility was enabled for the earlier ad hoc build while the running application reported a denied grant. After signing with a stable identity and renewing just this app’s grant, Dive detected the change without restarting. An in-app command opened WhatsApp, and a follow-up matched a visible contact in about 115 ms. A subsequent signed update retained its permission. Two typed Hebrew commands with synthetic text then reached a preview inside Dive. The first included switching WhatsApp from Updates to Chats and took 1.02 seconds. The second combined launch, search and message text in a single command and took 0.61 seconds. Both previews were cancelled. Submission was tested with mock receipts only. No test message was sent.
+
 ## Direct OpenAI path in 0.6
 
 The default Love [helper](../link/main.blood) uses macOS WebSockets, PortAudio for explicit microphone capture and an independent planner connection. The active models are `gpt-realtime-2.1` at low effort and `gpt-live-transcribe` in bilingual dictation mode. Explicit adapter selection is required to launch RealTalk. No real microphone was used for these checks.

@@ -116,19 +116,6 @@ fn scan(mut s: Scan, item: Obj, query: str, depth: u64) needs { Desk, Mac, UI, s
     }
 }
 struct MacState { name: str = "", pid: i32 = 0, deadline:u64=0 }
-// This opens the system panel. Only the user can grant macOS access.
-fn request_access(mut s:Session) needs {Desk,Mac,IO,std.sys.Clock} {
-    if !Desk.trusted() {
-        let options=Desk.pair(IO.maps(),Desk.flag(Desk.numbers(),true),ns("AXTrustedCheckOptionPrompt"))
-        let _=Desk.requestAccess(options)
-        if Desk.url(Desk.urls(),ns("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")) is .Some(url) {
-            let _=Desk.openURL(workspace(),url)
-        }
-    }
-    s.notice=if Desk.trusted() {"Mac control enabled"} else {"Enable BUA Dive Love in Accessibility"}
-    s.tick+=1
-}
-
 fn os_action(mut dest: MacState, a: Action) -> str needs { Desk, Mac, UI, IO, std.sys.Clock } {
     // A switch always invalidates the previous PID, even if the new request fails.
     if a.tool=="open_app" || a.tool=="open_url" || a.tool=="open_folder" || a.tool=="search" {
@@ -183,7 +170,7 @@ fn os_action(mut dest: MacState, a: Action) -> str needs { Desk, Mac, UI, IO, st
         if Desk.url(Desk.urls(),ns(address)) is .Some(url) && Desk.openURL(workspace(),url) { return "URL accepted by macOS" }
         return "Blocked · rejected URL"
     }
-    if !Desk.trusted() { return "Blocked · allow Accessibility in System Settings" }
+    if !Desk.trusted() { return MAC_BLOCK }
     let .Some(app) = running(dest.name) else { return "Blocked · use open <app> first" }
     if dest.pid == 0 || Desk.pid(app) != dest.pid { return "Blocked · target changed, reopen it" }
     let pid = dest.pid

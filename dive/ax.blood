@@ -10,6 +10,7 @@ struct AxControl { role:str, id:str, label:str }
 struct AxPick { item:Option<Obj> = .None, hits:u64=0, role:str="", name:str="" }
 struct AxQuery {
     tool:str, query:str, whatsapp:bool, keys:Obj, until:u64
+    listed:bool=false, named:bool=false
     count:u64=0, partial:bool=false, matches:Vec<str> = [], controls:Vec<AxControl> = [], size:u64=0
     choice:AxPick=AxPick {}, header:AxPick=AxPick {}, selected:AxPick=AxPick {}
     editor:AxPick=AxPick {}, send:AxPick=AxPick {}, duplicates:u64=0
@@ -114,6 +115,7 @@ fn ax_children(item:Obj) -> Option<Obj> needs {Desk,Mac} {
 }
 fn ax_record(mut s:AxQuery,item:Obj,role:str,name:str,selected:bool) needs {UI} {
     if name.is_empty() { return }
+    s.named=true
     if selected { ax_pick(mut s.selected,item,role,name) }
     if name==s.query {
         s.duplicates+=1
@@ -126,6 +128,13 @@ fn ax_record(mut s:AxQuery,item:Obj,role:str,name:str,selected:bool) needs {UI} 
     }
 }
 fn ax_inspect(mut s:AxQuery,item:Obj,role:str,sub:str,id:str) needs {Desk,Mac,UI} {
+    // WhatsApp can restore Updates, Calls or Settings at launch. Bind only
+    // the native Chats tab. Labels, status rows and notifications are ignored.
+    if s.whatsapp && (s.tool=="ui_chats" || s.tool=="ui_matches") && id=="TabBarButton_Chats" {
+        ax_pick(mut s.choice,item,role,id)
+        return
+    }
+    if s.tool=="ui_chats" {return}
     let field=role=="AXTextArea" || role=="AXTextField" || role=="AXSearchField" || role=="AXComboBox" || id=="TokenizedSearchBar_TextView"
     let button=role=="AXButton" || role=="AXMenuButton" || role=="AXPopUpButton"
     if ax_heading(role,id) {
@@ -184,6 +193,7 @@ fn ax_walk(mut s:AxQuery,item:Obj,depth:u64,list:bool) needs {Desk,Mac,UI,std.sy
     let rows=ax_results_container(role,id)
     let query=s.tool=="ui_matches" || s.tool=="ui_select" || s.tool=="ui_verify" || s.tool=="ui_compose" || s.tool=="ui_send" || s.tool=="ui_sent"
     if rows && (!query || (s.whatsapp && !ax_result_list(id) && !list)) { return }
+    if rows && ax_result_list(id) { s.listed=true }
     if list && !rows && (role=="AXButton" || role=="AXRow" || role=="AXCell" || role=="AXGroup" || role=="AXStaticText") {
         if enabled && (!s.whatsapp || role=="AXButton" || role=="AXStaticText") {
             let name=ax_result_name(item)
@@ -275,7 +285,13 @@ fn ax_write(root:Obj,win:Obj,item:Obj,pid:i32,text:str,search:bool) -> str needs
 fn ax_effect(s:AxQuery,root:Obj,win:Obj,pid:i32,draft:str) -> str needs {Desk,Mac,UI,std.sys.Clock} {
     if s.tool=="ui_map" { return std.json.encode(s.controls) }
     if s.partial { return "Blocked · Incomplete accessibility scan" }
-    if s.tool=="ui_matches" { return std.json.encode(s.matches) }
+    if s.tool=="ui_matches" {
+        if s.whatsapp && (!s.listed || !s.named) && s.matches.len()==0 {
+            if !s.listed && s.choice.hits==1 {return "Pending · Chats tab available"}
+            return "Pending · Waiting for the chat list"
+        }
+        return std.json.encode(s.matches)
+    }
     if !ax_same(root,"AXFocusedWindow",win) { return "Blocked · Focused window changed" }
     if s.tool=="ui_verify" || s.tool=="ui_send" || s.tool=="ui_sent" || s.tool=="ui_compose" {
         let problem=ax_title_ok(s)
@@ -316,6 +332,13 @@ fn ax_effect(s:AxQuery,root:Obj,win:Obj,pid:i32,draft:str) -> str needs {Desk,Ma
     }
     if s.choice.hits>1 { return "Blocked · Ambiguous match" }
     let .Some(item)=s.choice.item else { return "Pending · No exact visible match yet" }
+    if s.tool=="ui_chats" {
+        if !s.whatsapp || s.choice.name!="TabBarButton_Chats" || ax_text(item,"AXIdentifier")!="TabBarButton_Chats" {
+            return "Blocked · Chats tab changed"
+        }
+        if Desk.press(item,ns("AXPress"))==0 {return "OK · Chats tab requested"}
+        return "Blocked · Cannot open Chats"
+    }
     if s.tool=="ui_select" {
         if ax_result_name(item)!=s.query { return "Blocked · Result changed" }
         if s.choice.role=="AXStaticText" {
@@ -359,7 +382,7 @@ fn ax_dispatch(dest:MacState,a:Action) -> str needs {Desk,Mac,UI,IO,std.sys.Cloc
     }
     if a.tool!="ui_map" && a.tool!="ui_draft" && a.tool!="ui_check" && !ax_plain(target,200) { return "Blocked · Invalid field or result" }
     if a.tool=="ui_press" && ax_protected(target,"") { return "Blocked · Protected action" }
-    if !Desk.trusted() { return "Blocked · Accessibility permission required" }
+    if !Desk.trusted() { return MAC_BLOCK }
     let .Some(app)=running(dest.name) else { return "Blocked · Target is no longer running" }
     if dest.pid<=0 || Desk.pid(app)!=dest.pid { return "Blocked · Target changed" }
     let root=Desk.application(dest.pid)

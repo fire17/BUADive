@@ -6,6 +6,7 @@ struct Entry {
     event: str, detail: str, provider: str, model: str, target: str, world: World, planned_by: str
 }
 struct Agenda {
+    access_until:u64=0
     suspended_dest:MacState = MacState {}
     goal: str = "", plan: Plan = Plan {steps:[]}, at: u64 = 0, status: str = "Ready",
     due: u64 = 0, approved: bool = false, paused: bool = false, origin: str = "", target: str = "", latency: u64 = 0, start_us: u64 = 0,
@@ -293,6 +294,11 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
             return
         } else { return }
     }
+    if access_wait(s) {
+        let at=now()
+        if at>=s.job.due {access_update(mut s,Desk.trusted(),at)}
+        return
+    }
     if s.job.status=="Contact" {contact_advance(mut s);return}
     if s.job.status != "Running" || s.job.paused || now() < s.job.due { return }
     if s.job.at >= s.job.plan.steps.len() {
@@ -339,6 +345,10 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
     log(mut s,3,a.tool,a.arg,us)
     report(mut s.xo,value)?
     let observed = s.xo.peek("view.last") ?? ""
+    if value==MAC_BLOCK {
+        wait_for_access(mut s,false)
+        return
+    }
     if value.starts_with("Blocked ·") || (s.binding.target == "Studio" && !verify(before,s.world,a)) {
         fail_job(mut s,value)
         return

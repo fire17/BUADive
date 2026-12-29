@@ -18,6 +18,7 @@ Use `Use mini` to try `gpt-realtime-2.1-mini`. `Use RealTalk` switches to an ins
 | Show logs | הצג לוגים | Open the private local diagnostics folder |
 | Open Calculator | פתח מחשבון | Launch a recognized local app directly |
 | Show activity | תראה לי מה קורה | Open the independent Activity window. ⌘I toggles it |
+| Check access | בדוק נגישות | Check this running process locally |
 | Open Accessibility | פתח נגישות | Open macOS settings for control of other apps |
 | Find contact Dana | חפש את דנה | Match names locally in WhatsApp |
 | Send Dana saying Hello | שלח לדנה הודעה שלום | Preview a message in Dive |
@@ -39,9 +40,9 @@ Use `Use mini` to try `gpt-realtime-2.1-mini`. `Use RealTalk` switches to an ins
 
 Opening an application is local. Additional exact single application names are resolved in /Applications and the system Applications and Utilities folders. The dispatcher checks the bundle, executable and running process. Some apps and pseudonyms are unsupported.
 
-To control fields, enable **BUA Dive Love** in System Settings → Privacy & Security → Accessibility. Finder-launched apps have their own permissions. If a signed build is replaced, macOS may require you to reselect the app. A blocked contact lookup will show **Open Accessibility**. Repeat the command after granting access.
+To control fields, enable **BUA Dive Love** in System Settings → Privacy & Security → Accessibility. Finder-launched apps have their own permissions. Use `Check access` to check the running process. A blocked contact lookup shows **Open Accessibility**. Dive checks again automatically while waiting. A newly requested lookup can resume for two minutes. Writes and sends are never replayed on a permission change. If the switch is on but Dive is denied, verify that the current copy is listed. Changing the app’s signing identity can require a new grant.
 
-Try `Open WhatsApp` and then `Find contact Dana`. Or enter `Send Dana saying Hello`. The app checks visible names first and can attempt in-app search. Choose a number when there are several results. The draft stays inside Dive for review. `Send now` requires a current preview in that process. It selects the exact row, checks the header, verifies the text, presses Send once and checks that the composer cleared. A cleared composer indicates submission only. No delivery receipt is inferred. Unreadable controls, expired previews, conflicting drafts or duplicate names stop the operation. `Cancel` clears the preview. Live sending has not been tested.
+Try `Open WhatsApp` and then `Find contact Dana`. With no target bound, a new message request such as `Send a message to Dana saying Hello` defaults to a WhatsApp preview. A named channel takes precedence. Or enter `Send Dana saying Hello`. The app can select the native Chats tab when WhatsApp opens on a different tab. It waits for the chat list to load, checks visible names first and can attempt in-app search. Choose a number when there are several results. The draft stays inside Dive for review. `Send now` requires a current preview in that process. It selects the exact row, checks the header, verifies the text, presses Send once and checks that the composer cleared. A cleared composer indicates submission only. No delivery receipt is inferred. Unreadable controls, expired previews, conflicting drafts or duplicate names stop the operation. `Cancel` clears the preview. Live sending has not been tested.
 
 ### Local troubleshooting
 
@@ -110,6 +111,8 @@ The packaged `--integration` check reads its bundled sample policies. Run the st
 
 ### Package a local app
 
+To keep a stable app identity, set `DIVE_SIGNING_IDENTITY` to your signing identity before packaging and use the same identity for subsequent updates. Without it, the commands below produce an ad hoc test build tied to that version. See [Apple’s guide to code identity](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
+
 Keep the explicit deployment target above for macOS 14.4. This compiler otherwise sets the minimum OS to 15.0 and Finder can refuse the app even when the executable runs from Terminal. Set `LOVE_ROOT` to the matching Love compiler source checkout. After building, the following creates a locally signed app for this Mac.
 
 ```sh
@@ -128,13 +131,14 @@ chmod u+w "$APP/Contents/Frameworks/$LIB"
 install_name_tool -id "@rpath/$LIB" "$APP/Contents/Frameworks/$LIB"
 install_name_tool -change "$PA/lib/$LIB" "@executable_path/../../Frameworks/$LIB" "$HELPER"
 codesign --force -s - --timestamp=none "$APP/Contents/Frameworks/$LIB"
-codesign --force -s - --timestamp=none "$HELPER"
+IDENTITY="${DIVE_SIGNING_IDENTITY:--}"
+codesign --force -s "$IDENTITY" --identifier io.github.fire17.BUADiveLove.DiveLink --timestamp=none "$HELPER"
 cp assets/Dive.icns "$APP/Contents/Resources/"
 cp LICENSE "$APP/Contents/Resources/BUADive-LICENSE.txt"
 cp vendor/love/LICENSE "$APP/Contents/Resources/Love-LICENSE.txt"
 cp "$LOVE_ROOT/THIRD-PARTY-NOTICES.md" "$LOVE_ROOT/UNICODE-LICENSE.txt" "$APP/Contents/Resources/"
 cp -R flows "$APP/Contents/Resources/"
-codesign --force -s - --timestamp=none "$APP"
+codesign --force -s "$IDENTITY" --timestamp=none "$APP"
 codesign --verify --deep --strict "$APP"
 open "$APP"
 ```

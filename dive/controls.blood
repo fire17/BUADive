@@ -348,7 +348,7 @@ fn app(dir: str, demo: bool, live: bool, tour: bool,showFolder:str) needs { IO,U
             std.sys.Stdio.write_out("Project ${s.job.status} · ${s.show.detail} · ${s.seq} events\n")?
             break
         }
-        let delay=if s.job.status=="Contact" {0.04} else if tour || s.game.active || (s.show.busy && !s.show.hold && s.show.step!=21) { 0.016 } else if s.speech.len()>0 || s.job.status=="Planning" { 0.012 }
+        let delay=if access_wait(s) && s.speech.len()==0 {0.25} else if s.job.status=="Contact" {0.04} else if tour || s.game.active || (s.show.busy && !s.show.hold && s.show.step!=21) { 0.016 } else if s.speech.len()>0 || s.job.status=="Planning" { 0.012 }
             else if s.job.status=="Running" && !s.job.paused { 0.016 }
             else if s.planner.len()>0 { 0.120 } else { 3600.0 }
         if UI.event(sh.app,std.u64.MAX,UI.after(UI.dates(),delay),mode,true) is .Some(e) {

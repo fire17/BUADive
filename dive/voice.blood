@@ -15,6 +15,7 @@ fn intent(text:str) -> str {
         "cancel" | "decline" | "no" | "cancel task" | "בטל" | "תבטל" | "לא" => "cancel",
         "pause" | "hold" | "השהה" | "הפסקה" => "pause",
         "resume" | "continue" | "המשך" | "תמשיך" => "resume",
+        "check access" | "check accessibility" | "בדוק הרשאות" | "בדוק נגישות" | "תבדוק נגישות" | "תבדוק הרשאות" => "check_access",
         "open accessibility" | "enable mac control" | "פתח נגישות" | "פתח הגדרות נגישות" => "access",
         "show activity" | "show the activity" | "show trace" | "show me what you are doing" | "open inspector" | "תראה לי מה קורה" | "הצג מעקב" | "הצג פעילות" | "פתח פעילות" | "פתח מעקב" => "inspect",
         "hide activity" | "close inspector" | "הסתר מעקב" | "סגור מעקב" => "hide",
@@ -81,7 +82,7 @@ fn dispatch_input(mut sh:Shell,mut s:Session,mut draft:Binding,text:str,spoken:b
     }
     if id=="help" { s.notice="Try “Open Calculator” or “Start demo”";return }
     if id=="inspect" || id=="hide" { toggle_inspector(mut s,sh,id=="inspect");return }
-    if id=="access" {request_access(mut s);return}
+    if id=="access" || id=="check_access" {show_access(mut s,id=="access");return}
     if id=="logs" { act(mut sh,mut s,mut draft,"logs")?; return }
     if id=="map" {
         let tool="${parent_dir(parent_dir(parent_dir(resource())))}/Agent Wayz Love/Open Agent Wayz.app"

@@ -18,7 +18,7 @@ fn diagnostic_tool(v:str) -> str {
     match v {
         "open_app"|"open_url"|"open_folder"|"click"|"search"|"list_apps"|"list_files"|
         "inspect_ui"|"key"|"type_text"|"wait"|"scroll"|"done"|"draw"|"toggle"|"increment"|
-        "ui_map"|"ui_search"|"ui_matches"|"ui_select"|"ui_verify"|"ui_focus"|"ui_press"|
+        "ui_chats"|"ui_map"|"ui_search"|"ui_matches"|"ui_select"|"ui_verify"|"ui_focus"|"ui_press"|
         "ui_compose"|"ui_send"|"ui_sent"|"clear"|"submit" => v.clone(),
         _=>""
     }
@@ -50,6 +50,9 @@ fn diagnostic_model(v:str) -> str {
 }
 fn diagnostic_reason(detail:str) -> str {
     let t=std.text.ascii_lower_str(detail)
+    if t.contains("chat list") {return "chat_list_unavailable"}
+    if t.contains("window changed") {return "window_changed"}
+    if t.contains("no longer running") {return "target_closed"}
     if t.contains("contact") {return "contact_lookup"}
     if t.contains("composer") {return "composer"}
     if t.contains("draft") {return "draft_changed"}
@@ -90,7 +93,7 @@ fn diagnostic_event(name:str) -> str {
         "Observation shared"|"Frame approved"|"Reading main display"|"Captured locally"|
         "Select a window"|"Brief"|"Paint"|"Paint ready"|"Sculta"|"Sculta render"|"Visual review"|
         "Excalidraw"|"Afterglow"|"PDF written"|"Palette"|"Checking format"|"Game"|"Starting"|
-        "Contact lookup"|"Review message"|"Choose contact"|"Position verified"|"OpenAI"|"RealTalk"|"Stockfish"|"Played"|"Game page"|"Board"|"Opponent"|
+        "Access pending"|"Access granted"|"Access expired"|"Contact lookup"|"Review message"|"Choose contact"|"Position verified"|"OpenAI"|"RealTalk"|"Stockfish"|"Played"|"Game page"|"Board"|"Opponent"|
         "Verified white"|"Martin"|"Scoreboard"|"Finished"|"Krillion"|"Score"|"Retry" => name.clone(),
         _=>if name.starts_with("Direct · ") { "Direct" } else if name.starts_with("Plan · ") { "Plan" }
             else if name.starts_with("OpenAI · ") {"OpenAI"} else if name.starts_with("RealTalk · ") { "RealTalk" } else if name.starts_with("Submitted ") { "Submitted" }
@@ -128,6 +131,11 @@ fn diagnostic_row(mut d:Diagnostics,e:Entry) -> DiagnosticLine {
             d.tool=""
         }
         d.route=key.clone()
+    } else if event=="Access pending" || event=="Access granted" || event=="Access expired" {
+        phase=if event=="Access granted" {"granted"} else {"blocked"}
+        if phase=="blocked" {err="accessibility_permission"}
+        provider="Local"
+        model="Rules"
     } else if event=="Contact lookup" {
         phase="lookup"
         d.route="contact"
