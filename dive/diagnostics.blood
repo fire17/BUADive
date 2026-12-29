@@ -1,0 +1,296 @@
+namespace dive
+
+// Local support trail. Only closed vocabularies and numbers cross this boundary.
+// Never serialize an Entry, a world snapshot, a plan, or any user text here.
+struct Diagnostics {
+    folder:str="", error:str="", count:u64=0, seen:u64=0, inode:u64=0, epoch_ms:i64=0
+    source:str="System", route:str="", requested:str="", proposed:str="", tool:str=""
+}
+@derive(std.Json)
+struct DiagnosticLine {
+    wall_ms:i64, time_us:u64, cost_us:u64, id:u64, run:u64, generation:u64, stage:u64,
+    source:str, intent:str, requested:str, proposed:str, tool:str, phase:str, event:str,
+    provider:str, model:str, target:str, observed:str="", error:str=""
+}
+const DIAGNOSTIC_LIMIT:u64=1048576
+
+fn diagnostic_tool(v:str) -> str {
+    match v {
+        "open_app"|"open_url"|"open_folder"|"click"|"search"|"list_apps"|"list_files"|
+        "inspect_ui"|"key"|"type_text"|"wait"|"scroll"|"done"|"draw"|"toggle"|"increment"|
+        "clear"|"submit" => v.clone(),
+        _=>""
+    }
+}
+fn diagnostic_destination(tool:str,arg:str) -> str {
+    if tool=="open_app" { return app_name(arg.trim()) }
+    if tool=="open_url" {
+        let value=std.text.ascii_lower_str(arg.trim())
+        if value=="https://web.whatsapp.com" || value.starts_with("https://web.whatsapp.com/") ||
+            value.starts_with("https://web.whatsapp.com?") || value.starts_with("https://web.whatsapp.com#") { return "WhatsApp Web" }
+        return "Web"
+    }
+    ""
+}
+fn diagnostic_receipt(v:str) -> str {
+    if v.starts_with("Observed ") {
+        let end=v.find(" · PID ") ?? return ""
+        if end>9 { return app_name(v[9..end]) }
+    }
+    for prefix in ["Launch accepted · waiting for ","Blocked · cannot open "] {
+        if v.starts_with(prefix) { return app_name(v[prefix.len..v.len]) }
+    }
+    ""
+}
+fn diagnostic_model(v:str) -> str {
+    for model in MODELS { if v==model { return model.clone() } }
+    if v=="gpt-realtime-2.1-mini" || v=="gpt-live-transcribe" { return v.clone() }
+    "custom"
+}
+fn diagnostic_reason(detail:str) -> str {
+    let t=std.text.ascii_lower_str(detail)
+    if t.contains("mismatch") { return "launch_mismatch" }
+    if t.contains("accessibility") { return "accessibility_permission" }
+    if t.contains("screen recording") || t.contains("no capture") { return "screen_permission" }
+    if t.contains("microphone") || t.contains("mic in use") { return "microphone" }
+    if t.contains("login") || t.contains("sign in") { return "authentication" }
+    if t.contains("timeout") || t.contains("timed out") { return "timeout" }
+    if t.contains("plan limit") || t.contains("quota") { return "quota" }
+    if t.contains("target changed") || t.contains("reopen it") { return "target_changed" }
+    if t.contains("cannot open") { return "launch_failed" }
+    if t.contains("not installed") { return "not_installed" }
+    if t.contains("wrong application") || t.contains("application identifier") || t.contains("cannot verify") { return "bundle_check" }
+    if t.contains("rejected url") { return "url_rejected" }
+    if t.contains("use open") { return "no_target" }
+    if t.contains("ambiguous") { return "ambiguous" }
+    if t.contains("button not found") || t.contains("button unavailable") { return "button_unavailable" }
+    if t.contains("no focused window") { return "no_window" }
+    if t.contains("observation expired") { return "expired" }
+    if t.contains("cancel") || t=="stopped" || t=="kept local" { return "cancelled" }
+    if t.contains("unavailable") || t.contains("cannot launch") || t.contains("could not start") { return "unavailable" }
+    if t.contains("disconnected") || t.contains("connection lost") { return "disconnected" }
+    if t.contains("invalid") || t.contains("no structured") || t.contains("without a plan") { return "invalid_response" }
+    if t.contains("blocked") { return "blocked" }
+    "other"
+}
+fn diagnostic_event(name:str) -> str {
+    match name {
+        "Voice"|"Typed"|"Request"|"Proposed app"|"Proposed URL"|"Launch mismatch"|"Needs approval"|
+        "Unclear confirmation"|"Approved"|"Voice approval"|"Verified"|"macOS receipt"|"Listening"|"Mic off"|"Voice paused"|
+        "Paused"|"Resumed"|"Cancelled"|"Stopped"|"Rejected"|"Complete"|"Ready"|"Provider"|
+        "Validated"|"Warm session"|"Connecting"|"Binding changed"|"Swap rejected"|"XO online"|
+        "Automatic rollback"|"Steered"|"Suspended"|"Observation required"|"Share review"|
+        "Observation shared"|"Frame approved"|"Reading main display"|"Captured locally"|
+        "Select a window"|"Brief"|"Paint"|"Paint ready"|"Sculta"|"Sculta render"|"Visual review"|
+        "Excalidraw"|"Afterglow"|"PDF written"|"Palette"|"Checking format"|"Game"|"Starting"|
+        "Position verified"|"RealTalk"|"Stockfish"|"Played"|"Game page"|"Board"|"Opponent"|
+        "Verified white"|"Martin"|"Scoreboard"|"Finished"|"Krillion"|"Score"|"Retry" => name.clone(),
+        _=>if name.starts_with("Direct · ") { "Direct" } else if name.starts_with("Plan · ") { "Plan" }
+            else if name.starts_with("RealTalk · ") { "RealTalk" } else if name.starts_with("Submitted ") { "Submitted" }
+            else if !diagnostic_tool(name).is_empty() { "Dispatch" } else { "Other" }
+    }
+}
+
+fn diagnostic_row(mut d:Diagnostics,e:Entry) -> DiagnosticLine {
+    let event=diagnostic_event(e.event)
+    let phase="activity"
+    let err=""
+    let observed=""
+    let model=diagnostic_model(e.model)
+    let provider="custom"
+    for name in PROVIDERS { if name==e.provider { provider=name.clone() } }
+    if event=="Voice" && e.detail.starts_with("Opening RealTalk · ") {
+        phase="connecting"
+        d.source="Voice"
+        d.route=""
+        d.requested=""
+        d.proposed=""
+        d.tool=""
+    } else if event=="Voice" || event=="Typed" || event=="Request" {
+        phase="input"
+        if event!="Request" { d.source=event.clone() }
+        if event=="Request" && d.source=="System" { d.source="Typed" }
+        let key=intent(e.detail)
+        if key!="approve" && key!="share" && key!="transmit" && key!="pause" && key!="resume" &&
+            key!="inspect" && key!="hide" && key!="stop" && key!="cancel" {
+            d.requested=native_launch(e.detail)
+            if d.requested.is_empty() && mentions_whatsapp(e.detail) {
+                d.requested=if explicit_whatsapp_web(e.detail) { "WhatsApp Web" } else { "WhatsApp" }
+            }
+            d.proposed=""
+            d.tool=""
+        }
+        d.route=key.clone()
+    } else if event=="Unclear confirmation" {
+        phase="review"
+        err="unclear_confirmation"
+    } else if event=="Proposed URL" {
+        d.tool="open_url"
+        d.proposed=if e.detail=="WhatsApp Web" { "WhatsApp Web" } else { diagnostic_destination(d.tool,e.detail) }
+        phase="proposed"
+    } else if event=="Proposed app" || event=="Launch mismatch" {
+        if event=="Proposed app" || !e.detail.is_empty() {
+            d.tool="open_app"
+            d.proposed=app_name(e.detail)
+        }
+        phase=if event=="Launch mismatch" { "blocked" } else { "proposed" }
+        if phase=="blocked" { err="launch_mismatch" }
+    } else if event=="Needs approval" {
+        phase="review"
+        let cut=e.detail.find("   ") ?? e.detail.len
+        d.tool=diagnostic_tool(e.detail[0..cut].clone())
+        d.proposed=if cut<e.detail.len { diagnostic_destination(d.tool,e.detail[cut+3..e.detail.len].clone()) } else { "" }
+    } else if event=="Approved" || event=="Voice approval" || event=="Frame approved" || event=="Observation shared" {
+        phase="approved"
+        if event=="Approved" && !diagnostic_tool(e.detail).is_empty() { d.tool=diagnostic_tool(e.detail) }
+    } else if event=="Dispatch" {
+        phase="attempt"
+        d.tool=diagnostic_tool(e.event)
+        d.proposed=diagnostic_destination(d.tool,e.detail)
+    } else if event=="Direct" || event=="macOS receipt" || event=="Verified" {
+        phase="executed"
+        if event=="Direct" {
+            let prefix="Direct · "
+            d.tool=diagnostic_tool(e.event[prefix.len..e.event.len].clone())
+            provider="Local"
+            model="Rules"
+            if d.tool=="open_url" && d.requested=="WhatsApp Web" { d.proposed="WhatsApp Web" }
+        }
+        if d.tool=="open_app" {
+            let name=diagnostic_receipt(e.detail)
+            if !name.is_empty() { d.proposed=name.clone() }
+            if e.detail.starts_with("Observed ") { observed=name.clone() }
+            else if e.detail.starts_with("Launch accepted") { phase="accepted" }
+        }
+        if e.detail.starts_with("Blocked") { phase="blocked";err=diagnostic_reason(e.detail) }
+    } else if event=="Stopped" || event=="Rejected" || event=="Swap rejected" || event=="Cancelled" || event=="Retry" ||
+        (event=="Mic off" && e.detail!="Listening ended" && e.detail!="Microphone off") {
+        phase=if e.detail.starts_with("Blocked") { "blocked" } else if event=="Cancelled" { "cancelled" } else { "failed" }
+        err=diagnostic_reason(e.detail)
+    } else if event=="Complete" || event=="Finished" || event=="Ready" { phase="complete" }
+    else if event=="Provider" || event=="Plan" || event=="Connecting" || event=="Warm session" { phase="planning" }
+    if (event=="Proposed app" || event=="Proposed URL" || event=="macOS receipt") && e.planned_by=="Local" {
+        provider="Local"
+        model="Rules"
+    }
+    if event=="Listening" { model="gpt-live-transcribe" }
+    if !d.requested.is_empty() && !d.proposed.is_empty() && d.requested!=d.proposed && err.is_empty() &&
+        (phase=="proposed" || phase=="review" || phase=="attempt" || phase=="executed" || phase=="accepted") { err="launch_mismatch" }
+    let control=phase=="input" && (d.route=="inspect" || d.route=="hide" || d.route=="stop" || d.route=="cancel")
+    let target=if e.target=="Studio" || e.target=="Mac" { e.target.clone() } else { "other" }
+    DiagnosticLine{wall_ms:d.epoch_ms+(e.time_us/1000).to_i64(),time_us:e.time_us,cost_us:e.cost_us,id:e.id,run:e.run,
+        generation:e.generation,stage:e.stage,source:d.source.clone(),intent:d.route.clone(),requested:if control {""} else {d.requested.clone()},
+        proposed:if control {""} else {d.proposed.clone()},tool:if control {""} else {d.tool.clone()},phase,event,provider,model,target,observed,error:err}
+}
+
+// A private directory, exclusive creation, no symlinks and a file identity
+// check prevent an older instance from mixing events into a later launch.
+fn diagnostic_rotate(mut d:Diagnostics) -> bool needs {std.sys.Fs} fails {std.sys.IoError} {
+    let dir=d.folder.clone()
+    let _=std.sys.Fs.create_dir_mode(dir,448) ?? ()
+    let folder=std.sys.Fs.lstat(dir)?
+    if folder.kind!=.Dir || (folder.mode & 63)!=0 { return false }
+    let file="$dir/current.jsonl"
+    let old=try { let prior=std.sys.Fs.lstat(file)?; prior.kind==.File && prior.nlink==1 && (prior.mode & 63)==0 &&
+        (d.inode==0 || prior.inode==d.inode) } catch {
+        std.sys.IoError{kind:.NotFound,..}=>false,
+        std.sys.IoError{..}=>return false
+    }
+    if old { std.sys.Fs.rename(file,"$dir/previous.jsonl")? }
+    let fd=std.sys.Fs.open(file,.CreateNew)?
+    defer { let _=std.sys.Fs.close(move fd) ?? () }
+    std.sys.set_file_mode(fd,384)?
+    let st=std.sys.Fs.stat_fd(fd)?
+    d.inode=st.inode
+    d.inode!=0
+}
+fn diagnostic_append(d:Diagnostics,bytes:str) -> bool needs {std.sys.Fs} fails {std.sys.IoError} {
+    let fd=std.sys.Fs.open("${d.folder}/current.jsonl",.ReadWriteNoFollow)?
+    defer { let _=std.sys.Fs.close(move fd) ?? () }
+    let info=std.sys.Fs.stat_fd(fd)?
+    if info.inode!=d.inode || info.kind!=.File || info.nlink!=1 || (info.mode & 63)!=0 { return false }
+    if info.len+bytes.len>DIAGNOSTIC_LIMIT { return false }
+    std.sys.Fs.write_at(fd,info.len,bytes)?==bytes.len
+}
+fn diagnostics_start(mut s:Session) needs { IO,Mac,std.sys.Clock,std.sys.Fs } {
+    let home=unpack(IO.home())
+    if !home.starts_with("/") { s.diagnostics.error="Home unavailable";return }
+    let base=std.time.wall_ns()/1000000-(now()/1000).to_i64()
+    s.diagnostics=Diagnostics {folder:"$home/Library/Logs/BUA Dive Love",epoch_ms:base+(s.since/1000).to_i64()}
+    if !(diagnostic_rotate(mut s.diagnostics) ?? false) { s.diagnostics.error="Private log unavailable" }
+    diagnostics_flush(mut s)
+}
+fn diagnostics_flush(mut s:Session) needs {std.sys.Fs} {
+    if s.diagnostics.seen>=s.seq || s.diagnostics.inode==0 || !s.diagnostics.error.is_empty() { return }
+    let batch=""
+    let n=s.log.len()
+    let delta=s.seq-s.diagnostics.seen
+    let first=if delta<n { n-delta } else { 0u64 }
+    for i in first..n {
+        let row=diagnostic_row(mut s.diagnostics,s.log[i])
+        batch.push(std.json.encode(row))
+        batch.push("\n")
+    }
+    if (std.sys.Fs.lstat("${s.diagnostics.folder}/current.jsonl") ?? {s.diagnostics.error="Log missing";return}).len+batch.len>DIAGNOSTIC_LIMIT {
+        if !(diagnostic_rotate(mut s.diagnostics) ?? false) { s.diagnostics.error="Rotation failed";return }
+    }
+    if !(diagnostic_append(s.diagnostics,batch) ?? false) { s.diagnostics.error="Log unavailable";return }
+    s.diagnostics.count+=n-first
+    s.diagnostics.seen=s.seq
+}
+
+test "diagnostics preserve a compound app mismatch without retaining personal content" {
+    let d=Diagnostics {epoch_ms:1000}
+    let e=Entry {id:10,run:2,generation:1,stage:0,time_us:12000,cost_us:0,event:"Typed",
+        detail:"Please open WhatsApp and draft a note for PRIVATE",provider:"RealTalk",model:REALTIME,target:"Mac",world:World {},planned_by:"PRIVATE"}
+    let ask=diagnostic_row(mut d,e)
+    assert ask.requested=="WhatsApp" && ask.source=="Typed" && ask.wall_ms==1012
+    e.event="Proposed app"
+    e.detail="Safari"
+    let bad=diagnostic_row(mut d,e)
+    assert bad.proposed=="Safari" && bad.error=="launch_mismatch"
+    e.event="Needs approval"
+    e.detail="open_url   https://web.whatsapp.com/send?phone=PRIVATE"
+    let web=diagnostic_row(mut d,e)
+    assert web.proposed=="WhatsApp Web" && web.phase=="review" && web.error=="launch_mismatch"
+    assert !std.json.encode(web).contains("PRIVATE") && !std.json.encode(web).contains("https")
+    e.event="Typed"
+    e.detail="Open WhatsApp Web"
+    assert diagnostic_row(mut d,e).requested=="WhatsApp Web"
+    e.event="Proposed URL"
+    e.detail="https://web.whatsapp.com/#PRIVATE"
+    let explicit=diagnostic_row(mut d,e)
+    assert explicit.proposed=="WhatsApp Web" && explicit.error.is_empty()
+    assert !std.json.encode(explicit).contains("PRIVATE")
+    assert diagnostic_destination("open_url","https://web.whatsapp.com.invalid/")=="Web"
+    e.event="Stopped"
+    e.detail="Blocked · allow Accessibility in System Settings /PRIVATE"
+    let stop=diagnostic_row(mut d,e)
+    assert stop.error=="accessibility_permission" && stop.phase=="blocked"
+    assert !std.json.encode(stop).contains("PRIVATE")
+}
+
+test "diagnostics distinguish dispatch from successful observation and reject arbitrary labels" {
+    let d=Diagnostics {}
+    let e=Entry {id:1,run:1,generation:1,stage:0,time_us:0,cost_us:0,event:"Voice",detail:"Open Calculator",
+        provider:"PRIVATE",model:"/PRIVATE",target:"PRIVATE",world:World {},planned_by:"PRIVATE"}
+    assert diagnostic_row(mut d,e).requested=="Calculator"
+    e.event="Needs approval"
+    e.detail="open_app   Calculator"
+    assert diagnostic_row(mut d,e).tool=="open_app"
+    e.event="Voice approval"
+    assert diagnostic_row(mut d,e).phase=="approved"
+    e.event="open_app"
+    e.detail="Calculator"
+    assert diagnostic_row(mut d,e).phase=="attempt"
+    e.event="macOS receipt"
+    e.detail="Observed Calculator · PID 123456"
+    let done=diagnostic_row(mut d,e)
+    assert done.phase=="executed" && done.observed=="Calculator"
+    assert !std.json.encode(done).contains("123456")
+    for kind in ["click","type_text","PRIVATE","Direct · PRIVATE","macOS receipt","Provider","RealTalk · PRIVATE"] {
+        e.event=kind.clone()
+        e.detail="PRIVATE clipboard /Users/PRIVATE"
+        assert !std.json.encode(diagnostic_row(mut d,e)).contains("PRIVATE")
+    }
+}

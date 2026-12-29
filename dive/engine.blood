@@ -18,6 +18,10 @@ struct Binding {
 fn action(verb: str, text: str) -> Action { Action { tool: verb.clone(), arg: text.clone() } }
 
 fn command(s: str) -> Action {
+    let target=launch_target(s)
+    let native=launch_name(target)
+    if !native.is_empty() { return action("open_app",native) }
+    if whatsapp_web_target(target) { return action("open_url","https://web.whatsapp.com/") }
     let raw = s.trim()
     let low = std.text.ascii_lower_str(raw)
     let k = low.find(" ") ?? low.len
@@ -29,8 +33,7 @@ fn command(s: str) -> Action {
             if value == "downloads" || value == "הורדות" { return action("open_folder","Downloads") }
             if value == "youtube" || value == "יוטיוב" { return action("open_url","https://www.youtube.com/") }
             if value == "github" { return action("open_url","https://github.com/") }
-            if value == "מחשבון" || value == "את המחשבון בבקשה" || value == "את המחשבון" { return action("open_app","Calculator") }
-            action("open_app",arg)
+            action("unknown",raw)
         }
         "type" | "write" | "כתוב" | "הקלד" => action("type_text",arg),
         "search" | "חפש" => action("search",arg),
@@ -69,19 +72,6 @@ fn studio(a: Action) -> bool {
         "key" => a.arg == "return" || a.arg == "enter" || a.arg == "tab",
         "click" => a.arg == "Submit Query" || a.arg == "Enable Turbo" || a.arg == "Increment Counter",
         _ => false
-    }
-}
-
-fn app_name(name: str) -> str {
-    match std.text.ascii_lower_str(name) {
-        "calculator" | "calc" => "Calculator",
-        "notes" => "Notes", "textedit" => "TextEdit", "safari" => "Safari",
-        "calendar" => "Calendar", "maps" => "Maps", "finder" => "Finder",
-        "preview" => "Preview", "reminders" => "Reminders", "music" => "Music",
-        "chess" => "Chess", "clock" => "Clock", "mail" => "Mail",
-        "chrome" | "google chrome" => "Google Chrome", "dia" => "Dia", "whatsapp" => "WhatsApp",
-        "firefox" => "Firefox", "freeform" => "Freeform", "pages" => "Pages",
-        _ => ""
     }
 }
 

@@ -52,7 +52,7 @@ RealTalk's silent text adapter uses the 1.18 file-input facility with an empty a
 
 ### Where the replacement needed an adapter
 
-In the [two-turn check](feedback.txt), RealTalk predicted a click on `7` in the same batch as the inspection request. The adapter checked the whole plan, cut the batch at `inspect_ui` and discarded the speculative click. A synthetic observation then supplied three digit labels and a plus button. The second live response selected exactly `Seven [7]` in **787 ms**. This checks how the model consumes an observation, with no real Calculator input. On a Mac, a separate review is required before forwarding labels, and another review precedes each tool action. The AX executor resolves the button again at execution time.
+In the [two-turn check](feedback.txt), RealTalk predicted a click on `7` in the same batch as the inspection request. The adapter checked the whole plan, cut the batch at `inspect_ui` and discarded the speculative click. A synthetic observation then supplied three digit labels and a plus button. The second live response selected exactly `Seven [7]` in **787 ms**. This checks how the model consumes an observation, with no real Calculator input. On a Mac, a separate review is required before forwarding labels and before a requested button press. Opening a recognized local app and inspecting its controls run directly. The AX executor resolves the button again at execution time.
 
 ### Provider choices
 
@@ -107,3 +107,9 @@ The main window starts with its microphone off. The Activity window holds all pl
 | Krillion | The daily runner submitted seven answers. The seventh result showed 300 points after 67.82 seconds. That run timed out waiting for another prompt. A regression test covers reading the score directly on the seventh result in this revision. |
 
 The games were launched from the executable's game entry points. Command routing was tested separately. The guest browser does not use an existing login. The app exports local documents, uses a local soundtrack and stops short of sharing. Google Docs, YouTube, WhatsApp delivery and end-to-end control of an online drawing editor were not part of the automated test. Display capture requires a local preview and a second command before the frame goes to RealTalk. Live model switches apply to ordinary planner requests. Games and the visual project keep their selected model for the run.
+
+## Text entry and native app routing
+
+The 0.5.0 home window uses an AppKit text field. Pressing Return in the field and clicking Send both reached the native WhatsApp bundle with a Hebrew launch command. An English command with spaces opened Activity. The three observed local WhatsApp launch calls took 68.9, 85.3 and 76.5 ms on this Mac with WhatsApp already running. These timings exclude transcription, input and a cold application start. The tests did not send any messages.
+
+The app now validates the full destination list before the first action. Regression cases cover a two-step browser substitution, stale target display, unrelated application launches, explicit web requests and confirmation variants. After restart, the read-only diagnostic command could retrieve both the current and previous local launch results. Only the in-memory trace contains original commands. No local diagnostic logs are distributed in this repository.

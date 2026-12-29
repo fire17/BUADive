@@ -4,28 +4,34 @@ A native macOS desktop agent built with [Love](https://github.com/fire17/Love/bl
 
 [Upstream at the fork point](https://github.com/AliSharjeell/BUADive/tree/27cbdc7308e19c7efa09ddf970c5524a9607c167) · [Model and tool evidence](docs/Evidence.md) · [Live scheduling examples](flows) · [Original branch](https://github.com/fire17/BUADive/tree/main)
 
-<img src="docs/home.png" alt="Dive with a single Start button" width="420">
-
 ## Start
 
-Launch **BUA Dive Love**, press **Start** and speak English or Hebrew. Your Mac may ask for microphone access. The default target is the Mac. The separate dictation profile disables the keyboard gate. Dive leaves Caps Lock and standalone RealTalk settings alone.
+Launch **BUA Dive Love** and type in the focused command field. Press **Return** or click **Send**. For speech, click **Start voice**. English and Hebrew commands use the same dispatcher. Typing, spaces and Return leave the mic alone. Your Mac may ask for microphone access. The default target is the Mac. The separate dictation profile disables the keyboard gate. Dive leaves Caps Lock and standalone RealTalk settings alone.
 
-| Say | Or say | What happens |
+| English | Hebrew | What happens |
 | --- | --- | --- |
+| Open WhatsApp | פתח את הוואטסאפ בבקשה | Open the native Mac app. Request WhatsApp Web explicitly to use a browser |
+| Show logs | הצג לוגים | Open the private local diagnostics folder |
 | Open Calculator | פתח מחשבון | Launch a recognized local app directly |
 | Show activity | תראה לי מה קורה | Open the independent Activity window. ⌘I toggles it |
 | Start the demo | תפעיל דמו | Create a project in Downloads and review generated artwork with RealTalk |
 | Open PDF | פתח מסמך | Open the most recent illustrated PDF |
 | Look at my screen | תסתכל על המסך | Preview the main display locally. macOS may require Screen Recording access |
 | Share frame | שתף תמונה | Send only the pending image for a description |
-| Approve once | אשר פעם אחת | Approve one pending Mac step |
+| Allow action | אשר פעם אחת | Confirm a pending sensitive action |
 | Share labels | שתף כפתורים | Give the current provider the inspected buttons for one follow-up |
 | Play chess | שחק שחמט | Start a guest browser for the Martin computer opponent only |
 | Play Krillion | שחק קריליון | Play a solo daily dive in a guest browser |
 | Cancel | בטל | Cancel a task and keep listening |
 | Stop | עצור | End the task and listening. Esc works while Dive has focus |
 
-**Activity** holds the controls, provider selection, live events, Love paths and model comparison. Close it to keep working by voice. **Trace** keeps 240 recent events. **Inside** shows stored values. Events may contain private data.
+**Activity** holds the controls, provider selection, live events, Love paths and model comparison. Close it to keep working by voice or text. **Trace** keeps 240 recent events. **Inside** shows stored values. Events may contain private data.
+
+### Local troubleshooting
+
+Open **Activity → Trace → Local diagnostics**, or run the executable with `--diagnose` to read the most recent transitions from the current and previous logs. The read-only command does not activate any provider or rotate the logs. The home app creates private local files in `~/Library/Logs/BUA Dive Love/`, rotated on launch and at 1 MiB. Check the requested app, proposed destination, receipt, elapsed time and error category for the failing step. A launch request is complete when the registered application process is observed.
+
+The diagnostic files omit free text, audio, URLs, screenshots, clipboard data, file names, and button labels. The in-memory Activity trace and manually exported trace can include actual content. The diagnostic files stay on the Mac.
 
 **Studio** is an isolated test target in Activity. Select Studio and Validate & apply, then Sample and Run. Try a provider change during a Studio task, then Rollback. Restore state replays the simulated Studio controls. It cannot undo physical changes to the Mac.
 
@@ -50,9 +56,9 @@ A dedicated ChromeDriver guest session uses visible controls. It never attaches 
 
 - Use **Pause** and **Resume** to hold dispatch. Enter a new task to replace the remaining actions. Prefix it with `+ ` to interrupt a running batch and resume afterwards. Up to eight tasks can be suspended. `scratch that` resumes a suspended task. **Stop** or Esc in the app cancels work and closes dictation.
 - **Local** accepts a small grammar, including `type Love; submit; increment`, `צייר בית`, `פתח מחשבון`, `open Downloads` and `search Love language`. Studio simulates actions. Each model receives the appropriate tool inventory for the selected target.
-- Switching targets in Activity requires **Validate & apply**. Try `open Calculator; wait 500; read` with Local. Review each model-planned action individually. The Mac adapter supports approved application launches, HTTPS URLs, web search, Downloads, listing apps or Downloads names, AX button inspection, pressing a uniquely named button, typing, scrolling, Return and Tab. Input is tied to an app process. Some operations require macOS Accessibility permission. Posted input is a receipt from the OS and may have no visible effect.
-- Remote Mac planning stops at the first inspection and discards any predictions that follow it. A remote Mac batch ending in `inspect_ui` can ask for another turn. **Review labels before sending** previews the goal, application, completed tool names and observed button labels. You may decline. Each follow-up has its own action reviews. Up to three follow-ups are allowed. Label sharing sends no screenshot.
-- **Start** and **Dictate** enable the microphone. It uses RealTalk's transcription service even with Local selected. Partial text is displayed. Final phrases go to the selected planner. Say `stop` or `עצור` to cancel. Turn dictation off to keep a Local session offline.
+- Switching targets in Activity requires **Validate & apply**. Try `open Calculator; wait 500; read` with Local. Routine local launches, inspection, scrolling and waits run directly. The dispatcher checks application identity and rejects unrelated model launches. Text entry into another app, clicks, keystrokes and unrequested web destinations still require a review. The Mac adapter supports application launches, HTTPS URLs, web search, Downloads, listing apps or Downloads names, AX button inspection, pressing a uniquely named button, typing, scrolling, Return and Tab. Input is tied to an app process. Some operations require macOS Accessibility permission. Posted input is a receipt from the OS and may have no visible effect.
+- Remote Mac planning stops at the first inspection and discards any predictions that follow it. A remote Mac batch ending in `inspect_ui` can ask for another turn. **Review labels before sending** previews the goal, application, completed tool names and observed button labels. You may decline. Each follow-up rechecks its targets. Up to three follow-ups are allowed. Label sharing sends no screenshot.
+- **Start voice** and **Dictate** enable the microphone. It uses RealTalk's transcription service even with Local selected. Partial text is displayed. Final phrases go to the selected planner. Say `stop` or `עצור` to cancel. Turn dictation off to keep a Local session offline.
 - **Copy JSON** includes task text, observations and Studio state. Inspect it before sharing. Remote planning sends task text and context to the selected provider. Provider programs use their own credentials, policies and network. A warm session can retain earlier context until retired.
 
 ## What changes live

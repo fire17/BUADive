@@ -3,22 +3,29 @@ namespace dive
 // The inspector has its own window and event targets. Both windows read the same
 // session, so hiding the inspector needs no polling or extra process.
 const HOME_W:f64=420.0
-const HOME_H:f64=392.0
-struct Home { window:Obj,root:Obj,page:Option<Obj> = .None }
+const HOME_H:f64=448.0
+struct Home { window:Obj,root:Obj,canvas:Obj,input:Obj,page:Option<Obj> = .None }
 fn home_window(app:Obj) -> Home needs { Mac,UI } {
     let window=UI.window(Mac.alloc(UI.windows()),Rect{x:0.0,y:0.0,w:HOME_W,h:HOME_H},7,2,false)
     UI.title(window,ns("Dive"))
     UI.releaseClose(window,false)
     UI.center(window)
     let root=UI.content(window)
+    // Keep AppKit's field editor above the replaceable status layer.
+    // Meter and trace updates must never replace a draft or its selection.
+    let canvas=panel(root,Rect{x:0.0,y:HOME_H-HEIGHT,w:HOME_W,h:HEIGHT},0xf9faf8,0.0)
+    let input=field(root,49.0,HEIGHT-HOME_H+282.0,245.0,"Type a command…")
+    UI.axLabel(input,ns("Command"))
+    if UI.appearance(UI.appearances(),ns("NSAppearanceNameAqua")) is .Some(style) { UI.setAppearance(input,style) }
     UI.show(window,0)
     UI.activate(app,true)
-    Home {window,root}
+    let _=UI.focus(window,input)
+    Home {window,root,canvas,input}
 }
 
 fn home_draw(mut h:Home,s:Session) needs {Mac,UI,IO} {
     if h.page is .Some(v) { UI.remove(v) }
-    let v=panel(h.root,Rect{x:0.0,y:HOME_H-HEIGHT,w:HOME_W,h:HEIGHT},0xf9faf8,0.0)
+    let v=panel(h.canvas,Rect{x:0.0,y:0.0,w:HOME_W,h:HEIGHT},0xf9faf8,0.0)
     h.page=.Some(v)
     let on=s.speech.len()>0
     let ready=listen_ready(s)
@@ -54,30 +61,41 @@ fn home_draw(mut h:Home,s:Session) needs {Mac,UI,IO} {
             box(v,119.5+i.to_f64()*8.0,110.0-size*0.5,5.0,size,if i<7 {0x50c2a6u64} else if i<16 {tint} else {0x78b8b0u64},2.5)
         }
     }
-    let title=if frame { "Share this screen?" } else if check { "Allow one action?" } else if s.job.status=="Observe" { "Share button names?" }
+    let title=if frame { "Share this screen?" } else if check { review_title(s.job.plan.steps[s.job.at]) } else if s.job.status=="Observe" { "Share button names?" }
         else if s.job.paused { "Paused" } else if busy { s.notice.clone() }
         else if error { "Stopped" } else if on && !ready { "Starting RealTalk…" } else if ready { "Go ahead" } else if idle { "What can I do?" } else { "Ready" }
     label(v,17.0,162.0,386.0,title,if title.len>24 {19.0} else {26.0},INK,0.48,true)
-    let detail=if idle { "Try “Open Calculator” or “Start demo”" } else if frame { "Say “Share frame” to send it to RealTalk" }
-        else if check { "${s.job.plan.steps[s.job.at].tool}    ·    ${s.dest.name}" } else if s.job.status=="Ready" && s.show.step==22 { "Open Activity for the full observation" } else if s.job.status=="Observe" { "Say “Share labels” or “Cancel”" }
+    let detail=if idle { "Try “Open Calculator” or “Start demo”" } else if frame { "“Share frame” sends this to RealTalk" }
+        else if check { review_target(s.job.plan.steps[s.job.at],s.dest) } else if s.job.status=="Ready" && s.show.step==22 { "Open Activity for the full observation" } else if s.job.status=="Observe" { "“Share labels” or “Cancel”" }
         else if s.game.active { s.game.last.clone() } else if busy && !s.show.busy { s.job.goal.clone() } else if s.show.busy { s.show.detail.clone() }
-        else if s.job.status=="Ready" && s.show.step==11 { "Say “Open PDF” or “Open project”" }
-        else if error && s.notice=="Stopped" { "Press Start to listen again" }
+        else if s.job.status=="Ready" && s.show.step==11 { "Try “Open PDF” or “Open project”" }
+        else if error && s.notice=="Stopped" { "Type a command or start voice" }
         else if !s.notice.is_empty() { s.notice.clone() }
         else if on { "Try “Start demo” or “Show activity”" } else { "English and Hebrew" }
     label(v,15.0,208.0,390.0,detail,14.0,if error {RED} else {SUB},0.05,true)
-    let help=if check { "Say “Approve once” or “Cancel”" } else if frame { "Say “Cancel” to keep it private" }
+    let help=if check { "“Allow action” or “Cancel”" } else if frame { "“Cancel” keeps it private" }
         else if on && !s.words.is_empty() && s.words!="Listening · HE / EN" { s.words.clone() } else if on { if s.last_voice.is_empty() { "English  ·  עברית" } else { s.last_voice.clone() } } else { "Voice is transcribed online by RealTalk" }
     label(v,21.0,233.0,378.0,help,13.0,tint,0.20,true)
-    box(v,48.0,276.0,324.0,56.0,if on || busy { DARK } else {TEAL},18.0)
-    label(v,48.0,289.0,324.0,if on || busy { "■    Stop" } else { "Start" },19.0,PAPER,0.44,true)
-    label(v,15.0,350.0,390.0,if on { "Esc   Stop       ·       ⌘ I   Activity" } else { "↵   Start       ·       ⌘ I   Activity" },12.0,SUB,0.18,true)
+    let tray=panel(v,rect(32.0,268.0,356.0,50.0),PAPER,15.0)
+    UI.border(UI.layer(tray),1.2)
+    UI.edge(UI.layer(tray),UI.cg(color(0x92bdb3)))
+    box(v,304.0,275.0,77.0,36.0,DARK,10.0)
+    label(v,304.0,283.0,77.0,"Send ↵",14.0,PAPER,0.40,true)
+    box(v,32.0,330.0,356.0,52.0,if on || busy { DARK } else {TEAL},16.0)
+    label(v,32.0,342.0,356.0,if on || busy { "■    Stop" } else { "Start voice" },18.0,PAPER,0.44,true)
+    label(v,15.0,400.0,390.0,if on || busy { "Esc   Stop       ·       ⌘ I   Activity" } else { "↵   Send       ·       ⌘ I   Activity" },12.0,SUB,0.18,true)
 }
 
 fn home_hit(p:Point) -> str {
     let y=HOME_H-p.y
-    if p.x>=48.0 && p.x<=372.0 && y>=276.0 && y<=332.0 { return "toggleVoice" }
-    if y>=345.0 && y<382.0 && p.x>206.0 && p.x<356.0 { return "inspector" }
+    if p.x>=304.0 && p.x<=381.0 && y>=275.0 && y<=311.0 { return "sendTyped" }
+    if p.x>=32.0 && p.x<=388.0 && y>=330.0 && y<=382.0 { return "toggleVoice" }
+    if y>=394.0 && y<432.0 && p.x>206.0 && p.x<356.0 { return "inspector" }
+    ""
+}
+fn home_key(key:u16) -> str {
+    if key==36 || key==76 { return "sendTyped" }
+    if key==53 { return "stop" }
     ""
 }
 fn window_action(h:Home,sh:Shell,e:Obj) -> str needs {UI} {
@@ -87,9 +105,55 @@ fn window_action(h:Home,sh:Shell,e:Obj) -> str needs {UI} {
     }
     if UI.number(e)==UI.number(h.window) {
         if UI.kind(e)==1 { return home_hit(UI.convert(h.root,UI.point(e),0)) }
-        if UI.kind(e)==10 && (UI.key(e)==36 || UI.key(e)==76 || UI.key(e)==49) { return "toggleVoice" }
+        if UI.kind(e)!=10 { return "" }
+        let key=UI.key(e)
+        if UI.editor(h.input) is .Some(editor) {
+            if UI.marked(editor) { return "" }
+            if (UI.modifiers(e)&1048576)!=0 {
+                if key==0 { UI.all(editor,0);return "handled" }
+                if key==9 { UI.paste(editor,0);return "handled" }
+                if key==8 { UI.copy(editor,0);return "handled" }
+                if key==7 { UI.cut(editor,0);return "handled" }
+                if key==6 && UI.history(editor) is .Some(undo) {
+                    if (UI.modifiers(e)&131072)!=0 { UI.redo(undo) } else { UI.undo(undo) }
+                    return "handled"
+                }
+            }
+        }
+        if (UI.modifiers(e)&1048576)!=0 && (key==12 || key==13) { return "quit" }
+        return home_key(key)
     }
     event_id(sh,e)
+}
+
+fn send_typed(h:Home,mut sh:Shell,mut s:Session,mut draft:Binding) needs {Mac,UI,IO,Desk,Alert,std.sys.Fs,std.sys.Clock} fails {love.Error,std.sys.IoError} {
+    let value=if UI.editor(h.input) is .Some(ed) { UI.editorText(ed) } else { UI.get(h.input) }
+    if UI.bytes(value,4)>1600 {
+        s.notice="Shorten the command to 1,600 bytes"
+        s.tick+=1
+        return
+    }
+    let text=unpack(value).trim()
+    if text.is_empty() { let _=UI.focus(h.window,h.input);return }
+    if text.contains("\n") || text.contains("\r") {
+        s.notice="Enter one command on a single line"
+        s.tick+=1
+        return
+    }
+    // End this edit before clearing, so undo and selection never span requests.
+    let _=UI.focus(h.window,h.root)
+    UI.set(h.input,ns(""))
+    let _=UI.focus(h.window,h.input)
+    dispatch_input(mut sh,mut s,mut draft,text,false)?
+}
+
+test "home typing never toggles the microphone" {
+    assert home_key(49)==""
+    assert home_key(36)=="sendTyped" && home_key(76)=="sendTyped"
+    assert home_key(53)=="stop"
+    assert home_hit(Point{x:340.0,y:155.0})=="sendTyped"
+    assert home_hit(Point{x:85.0,y:155.0})==""
+    assert home_hit(Point{x:180.0,y:90.0})=="toggleVoice"
 }
 
 fn toggle_inspector(mut s:Session,sh:Shell,visible:bool) needs {UI} {
@@ -114,6 +178,8 @@ fn simple(dir:str,fixture:str) needs { IO,UI,Mac,Desk,Pixels,Alert,std.sys.Clock
     let feed=false
     let fixtureRun=!fixture.is_empty()
     let t=now()
+    if !fixtureRun { diagnostics_start(mut s) }
+    defer diagnostics_flush(mut s)
     if fixtureRun {
         s.rehearsal_folder="${parent_dir(fixture)}/Demo-${now()}"
         assert home_hit(Point{x:210.0,y:89.0})=="toggleVoice"
@@ -141,7 +207,7 @@ fn simple(dir:str,fixture:str) needs { IO,UI,Mac,Desk,Pixels,Alert,std.sys.Clock
                 std.sys.Stdio.write_out("Heard $phrase\n")?
                 if intent(phrase)!="demo" && intent(phrase)!="inspect" && phrase_key(phrase)!="open calculator" { continue }
             }
-            let dispatched=try { voice(mut sh,mut s,mut draft,phrase)?;true } catch { _=>false }
+            let dispatched=try { dispatch_input(mut sh,mut s,mut draft,phrase,true)?;true } catch { _=>false }
             if !dispatched {
                 if s.show.busy { end_show(mut s,"Stopped","Could not complete this step")? }
                 else { fail_job(mut s,"Request failed. Please try again.") }
@@ -159,6 +225,7 @@ fn simple(dir:str,fixture:str) needs { IO,UI,Mac,Desk,Pixels,Alert,std.sys.Clock
                 if s.job.status!="Running" || s.job.paused || s.job.due>now() || s.binding.target!="Studio" { break }
             }
         }
+        if !fixtureRun { diagnostics_flush(mut s) }
         if s.tick!=epoch {
             home_draw(mut h,s)
             epoch=s.tick
@@ -174,11 +241,15 @@ fn simple(dir:str,fixture:str) needs { IO,UI,Mac,Desk,Pixels,Alert,std.sys.Clock
             break
         }
         let delay=if fixtureRun || s.game.active || s.speech.len()>0 || s.job.status=="Planning" || (s.show.busy && !s.show.hold && s.show.step!=21) || (s.job.status=="Running" && !s.job.paused) {0.016}
-            else if s.planner.len()>0 || s.show.music.len()>0 {0.140} else {3600.0}
+            else if s.dest.deadline!=0 {0.055} else if s.planner.len()>0 || s.show.music.len()>0 {0.140} else {3600.0}
         if UI.event(sh.app,std.u64.MAX,UI.after(UI.dates(),delay),mode,true) is .Some(e) {
             let id=window_action(h,sh,e)
             if id=="quit" || (fixtureRun && id=="stop") { break }
-            if id=="toggleVoice" {
+            if id=="sendTyped" && !fixtureRun {
+                let ok=try { send_typed(h,mut sh,mut s,mut draft)?;true } catch { _=>false }
+                if !ok { fail_job(mut s,"Request failed. Please try again.") }
+            } else if id=="handled" || id=="sendTyped" { continue }
+            else if id=="toggleVoice" {
                 if s.speech.len()>0 || active(s.job) || s.show.busy || s.game.active { act(mut sh,mut s,mut draft,"stop")? }
                 else if !fixtureRun {
                     s.last_voice=""
@@ -189,6 +260,10 @@ fn simple(dir:str,fixture:str) needs { IO,UI,Mac,Desk,Pixels,Alert,std.sys.Clock
                 toggle_inspector(mut s,sh,id=="inspector" && !UI.visible(sh.window))
             } else if id.is_empty() { UI.send(sh.app,e) }
             else if !fixtureRun { act(mut sh,mut s,mut draft,id)? }
+            if (id=="inspector" || id=="hide") && !UI.visible(sh.window) {
+                UI.show(h.window,0)
+                if UI.editor(h.input) is .None { let _=UI.focus(h.window,h.input) }
+            }
             UI.update(sh.app)
         }
     }

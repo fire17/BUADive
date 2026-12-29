@@ -4,6 +4,7 @@ pub fn main() fails { std.os.Errno, std.sys.IoError, love.Error } {
         let p = Mac.pool()
         assert qualify(Binding {})?
         let args = std.os.args()
+        if args.len()==1 && args[0]=="--diagnose" { diagnose()?;Mac.drain(p);return }
         if args.len()==2 && args[0]=="--paint" { write_paint(args[1],"#048978",3,2)? }
         if args.len()==2 && args[0]=="--compare" { compare_art(args[1])? }
         if args.len()==2 && args[0]=="--scene" { scene(args[1],6,3)? }

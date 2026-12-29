@@ -1,0 +1,33 @@
+namespace dive
+
+// A read-only command. It neither starts a session nor rotates its history.
+// Keep the last 24 important transitions and all errors among those entries.
+fn diagnostic_excerpt(lines:str) -> str {
+    let recent:Vec<str>=[]
+    for row in lines.split("\n") {
+        if row.is_empty() || row.len>4096 {continue}
+        let entry=decoded(row)
+        let phase=string(entry,"phase")
+        let reason=string(entry,"error")
+        if phase.is_empty() || (reason.is_empty() && (phase=="activity" || phase=="planning")) {continue}
+        if recent.len()>=24 { let _=recent.remove(0) ?? break }
+        recent.push(row.clone())
+    }
+    std.text.join(recent,"\n")
+}
+fn diagnose() needs {IO,Mac,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError} {
+    let folder="${unpack(IO.home())}/Library/Logs/BUA Dive Love"
+    for file in ["previous.jsonl","current.jsonl"] {
+        let path="$folder/$file"
+        let st=std.sys.Fs.lstat(path) ?? continue
+        if st.kind!=.File || st.nlink!=1 || (st.mode&63)!=0 { continue }
+        let data=std.sys.Fs.read_regular_bounded(path,DIAGNOSTIC_LIMIT) ?? continue
+        let lines=data.to_str() ?? continue
+        let excerpt=diagnostic_excerpt(lines)
+        if !excerpt.is_empty() { std.sys.Stdio.write_out("$file\n$excerpt\n")? }
+    }
+}
+test "diagnosis surfaces a blocked route even if the last event was partial" {
+    let error="{\"phase\":\"blocked\",\"error\":\"launch_mismatch\"}"
+    assert diagnostic_excerpt("{\"phase\":\"activity\"}\n$error\n{").contains("launch_mismatch")
+}

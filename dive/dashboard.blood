@@ -50,7 +50,7 @@ fn describe(s: Session,i: u64) -> str {
     match i {
         0 => if s.speech.len()>0 { "RealTalk voice" } else { "Text / steering" },
         1 => if !s.job.origin.is_empty() { s.job.origin.clone() } else { s.binding.model.clone() },
-        2 => if s.binding.target=="Mac" { "Per-action consent" } else { "Studio only" },
+        2 => if s.binding.target=="Mac" { "App & action checks" } else { "Studio only" },
         3 => if s.job.at>0 && s.job.at<=s.job.plan.steps.len() { s.job.plan.steps[s.job.at-1].tool.clone() } else { s.binding.target.clone() },
         4 => if s.binding.target=="Studio" { "State check" } else { "AppKit / AX" },
         _ => "${s.seq} events"
@@ -87,6 +87,11 @@ fn graph(mut sh: Shell,v: Obj,s: Session) needs { Mac,UI } {
 }
 fn trace(mut sh: Shell,v: Obj,s: Session,top: f64,count: u64) needs { Mac,UI } {
     bold(v,417.0,top,154.0,"Event log",17.0,INK)
+    if !s.diagnostics.folder.is_empty() {
+        if s.diagnostics.error.is_empty() {
+            button(mut sh,v,603.0,top-1.0,210.0,25.0,"logs","Local diagnostics   ·   ${s.diagnostics.count}",CLOUD,TEAL)
+        } else { txt(v,603.0,top,210.0,s.diagnostics.error,12.0,RED) }
+    }
     button(mut sh,v,824.0,top-1.0,62.0,25.0,"older","Older",EDGE,INK)
     button(mut sh,v,891.0,top-1.0,64.0,25.0,"latest","Live",EDGE,INK)
     button(mut sh,v,960.0,top-1.0,114.0,25.0,"copy","Copy JSON",EDGE,INK)
@@ -151,9 +156,9 @@ fn dashboard(mut sh: Shell,s: Session,draft: Binding) needs { Mac, UI, IO } {
     if s.job.status=="Observe" {
         button(mut sh,v,26.0,235.0,338.0,31.0,"share","Review labels before sending",0xffe8ca,0x874500)
     } else if review {
-        button(mut sh,v,26.0,235.0,338.0,31.0,"approve","Inspect & approve one action",0xffe8ca,0x874500)
+        button(mut sh,v,26.0,235.0,338.0,31.0,"approve","Review action",0xffe8ca,0x874500)
     } else {
-        txt(v,26.0,237.0,338.0,if s.binding.provider=="Local" { "Local rules   ·   no network" } else { "Run sends task text to the selected provider." },12.0,SUB)
+        txt(v,26.0,237.0,338.0,if s.binding.provider=="Local" { "Local rules   ·   no network" } else { "Known app names open locally. Other tasks use the model." },12.0,SUB)
     }
     line(v,26.0,278.0,338.0,EDGE)
     bold(v,26.0,291.0,199.0,"Planner",16.0,INK)
@@ -191,7 +196,9 @@ fn dashboard(mut sh: Shell,s: Session,draft: Binding) needs { Mac, UI, IO } {
     graph(mut sh,v,s)
     box(v,414.0,376.0,660.0,106.0,PAPER,11.0)
     if s.view=="Follow" {
-        bold(v,432.0,389.0,300.0,if s.binding.target=="Studio" { "Studio   /   isolated controls" } else { "Mac   /   ${s.dest.name}" },14.0,INK)
+        let pending=review && s.job.at<s.job.plan.steps.len()
+        let destination=if pending { review_target(s.job.plan.steps[s.job.at],s.dest) } else if s.job.status=="Planning" { "Planning" } else {s.dest.name.clone()}
+        bold(v,432.0,389.0,354.0,if s.binding.target=="Studio" { "Studio   /   isolated controls" } else { "Mac   /   $destination" },14.0,INK)
         code(v,806.0,390.0,252.0,"Plan ${pretty(s.last_plan)}   ·   Tool ${pretty(s.prior_us)}",TEAL)
         if s.binding.target=="Studio" {
             txt(v,432.0,421.0,219.0,"Query    ${s.world.field}",14.0,INK)
@@ -201,8 +208,8 @@ fn dashboard(mut sh: Shell,s: Session,draft: Binding) needs { Mac, UI, IO } {
             button(mut sh,v,854.0,422.0,105.0,34.0,"manualTurbo",if s.world.turbo { "Turbo on" } else { "Turbo off" },if s.world.turbo { SEA } else { CLOUD },INK)
             button(mut sh,v,965.0,422.0,91.0,34.0,"manualCount","+   ${s.world.count}",CLOUD,INK)
         } else {
-            txt(v,432.0,420.0,610.0,s.xo.peek("view.last") ?? "Open an app first to bind input to its process.",13.0,INK)
-            txt(v,432.0,447.0,610.0,"Each action requires review. No screenshots are sent.",12.0,SUB)
+            txt(v,432.0,420.0,610.0,if pending { s.notice.clone() } else if s.job.status=="Planning" { s.job.goal.clone() } else { s.xo.peek("view.last") ?? "Open an app first to bind input to its process." },13.0,INK)
+            txt(v,432.0,447.0,610.0,"Routine actions run directly. Screen sharing uses a separate command.",12.0,SUB)
         }
     } else {
         bold(v,432.0,390.0,435.0,"${NODES[s.selected]}   /   xo.${PATHS[s.selected]}",14.0,INK)

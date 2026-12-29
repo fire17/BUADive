@@ -23,6 +23,10 @@ fn confirm(title: str, detail: str, allow: str) -> bool needs { Alert, UI, Mac }
 }
 fn act(mut sh: Shell,mut s: Session,mut draft: Binding,id: str) needs { Desk,IO,UI,Mac,Alert,std.sys.Clock,std.sys.Fs } fails { love.Error,std.sys.IoError } {
     s.tick+=1
+    if id=="logs" {
+        if !s.diagnostics.folder.is_empty() { let _=Desk.openFile(workspace(),ns(s.diagnostics.folder)) }
+        return
+    }
     if s.game.active {
         if id=="pause" {
             s.game.hold=!s.game.hold
@@ -78,7 +82,12 @@ fn act(mut sh: Shell,mut s: Session,mut draft: Binding,id: str) needs { Desk,IO,
         if exists(file) { let _=Desk.openFile(workspace(),ns(file)) } else { s.notice="File not available" }
         return
     }
-    if id=="run" { submit(mut s,unpack(UI.get(sh.input)))?; return }
+    if id=="run" {
+        let text=unpack(UI.get(sh.input)).trim()
+        if s.binding.target=="Mac" { dispatch_input(mut sh,mut s,mut draft,text,false)? }
+        else { submit(mut s,text)? }
+        return
+    }
     if id=="sample" {
         UI.set(sh.input,ns(if s.binding.provider=="Local" { SAMPLE } else { ORIGINAL_TASK }))
         if s.binding.target!="Studio" { s.notice="Apply Studio before running the sample"; return }
@@ -99,15 +108,16 @@ fn act(mut sh: Shell,mut s: Session,mut draft: Binding,id: str) needs { Desk,IO,
         let labels=s.xo.peek("view.last") ?? ""
         if !can_continue(s.binding,s.job,labels) { cancel(mut s,"Observation expired"); return }
         let body=observation(s.job,s.dest,labels)
-        if confirm("Send this context to ${s.binding.provider} / ${s.binding.model}?","$body\n\nEach action in the new plan still needs approval.","Send once") {
+        if confirm("Send this context to ${s.binding.provider} / ${s.binding.model}?","$body\n\nRoutine steps run directly. Sensitive actions are reviewed separately.","Send once") {
             propose_again(mut s,labels)?
         } else { cancel(mut s,"Kept local") }
         return
     }
     if id=="approve" && s.job.status=="Review" && !s.job.paused && s.job.at<s.job.plan.steps.len() {
         let a=s.job.plan.steps[s.job.at].clone()
-        let who=if s.dest.pid>0 { "Target: ${s.dest.name}  (PID ${s.dest.pid})" } else { "No bound app" }
+        let who=review_target(a,s.dest)
         if confirm("Allow ${a.tool} on your Mac?","${a.arg}\n\n$who\nProposed by ${s.job.origin}. This approves only step ${s.job.at+1}.","Allow once") {
+            log(mut s,2,"Approved",a.tool,0)
             s.job.approved=true
             s.job.status="Running"
             s.job.due=now()
@@ -276,7 +286,7 @@ fn app(dir: str, demo: bool, live: bool, tour: bool,showFolder:str) needs { IO,U
             if !ok { end_show(mut s,"Stopped","Project file error")? }
         }
         let spoken=safe_batch(listen_poll(mut s))
-        for phrase in spoken { voice(mut sh,mut s,mut draft,phrase)? }
+        for phrase in spoken { dispatch_input(mut sh,mut s,mut draft,phrase,true)? }
         for step in 0..34u64 {
             advance(mut s)?
             if s.job.status!="Running" || s.job.paused || s.job.due>now() || s.binding.target!="Studio" { break }

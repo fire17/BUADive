@@ -1,0 +1,92 @@
+namespace dive
+
+// One local decision per batch, before the first effect. Opening a Mac app
+// never implies navigating to the vendor's website or entering data there.
+fn explicit_web(goal:str) -> bool {
+    let low=std.text.ascii_lower_str(goal)
+    explicit_whatsapp_web(goal) || low.contains("web.whatsapp.com") ||
+    low.contains("whatsapp web") || low.contains("in the browser") ||
+    low.contains(" בדפדפן") || low.contains(" ווב")
+}
+fn requested_app(goal:str,name:str) -> bool {
+    let text=std.text.ascii_lower_str(goal)
+    if name=="WhatsApp" { return mentions_whatsapp(text) }
+    if text.contains(std.text.ascii_lower_str(name)) { return true }
+    for app in native_apps() {
+        if app.name!=name { continue }
+        for alias in app.aliases.split("|") {
+            if !alias.is_empty() && text.contains(alias) {return true}
+        }
+    }
+    false
+}
+fn wrong_destination(goal:str,p:Plan) -> bool {
+    let native=native_launch(goal)
+    let wa=mentions_whatsapp(goal) && !explicit_web(goal)
+    let low=std.text.ascii_lower_str(goal.trim())
+    let negative=low.starts_with("don't open ") || low.starts_with("do not open ") ||
+        low.starts_with("אל תפתח") || low.starts_with("לא לפתוח ")
+    for a in p.steps {
+        if a.tool=="open_app" {
+            let app=app_name(a.arg)
+            if negative || app.is_empty() || (!native.is_empty() && native!=app) { return true }
+            if !requested_app(goal,app) && native!=app { return true }
+            if wa && app!="WhatsApp" && (app=="Safari" || app=="Google Chrome" || app=="Firefox" || app=="Dia") {return true}
+        }
+        if a.tool=="open_url" && wa && std.text.ascii_lower_str(a.arg).contains("whatsapp.") {return true}
+        if !native.is_empty() && a.tool!="open_app" && a.tool!="wait" && a.tool!="done" { return true }
+    }
+    false
+}
+fn needs_review(a:Action,goal:str) -> bool {
+    match a.tool {
+        "open_app" | "open_folder" | "inspect_ui" | "list_apps" | "list_files" |
+        "wait" | "done" | "scroll" => false,
+        "open_url" | "search" => command(goal)!=a,
+        _ => true
+    }
+}
+fn review_target(a:Action,dest:MacState) -> str {
+    if a.tool=="open_app" {return app_name(a.arg)}
+    if a.tool=="open_url" {return "Default browser"}
+    if a.tool=="search" {return "Web search"}
+    if dest.name.is_empty() {return a.tool.clone()}
+    "${a.tool}   ·   ${dest.name}"
+}
+fn review_title(a:Action) -> str {
+    match a.tool {
+        "type_text" => "Type this text?",
+        "key" => "Press this key?",
+        "click" => "Click this button?",
+        "open_url" => "Open this link?",
+        "search" => "Search the web?",
+        _ => "Allow this action?"
+    }
+}
+
+test "native WhatsApp requests cannot turn into a browser or an unrelated launch" {
+    for text in ["Ei  אתה שומע אותי? אם כן, תפתח לי את וואטסאפ.","פתח את הוואטסאפ בבקשה!","Open WhatsApp"] {
+        let a=shortcut(text) ?? action("unknown","")
+        assert a==action("open_app","WhatsApp")
+        assert !needs_review(a,text)
+        assert !wrong_destination(text,Plan{steps:[a.clone()]})
+        assert wrong_destination(text,route("open Safari; open https://web.whatsapp.com"))
+        assert wrong_destination(text,route("open WhatsApp; key return"))
+        assert review_target(a,MacState{name:"Safari"})=="WhatsApp"
+    }
+    assert wrong_destination("Open WhatsApp and read the buttons",route("open Safari; open https://web.whatsapp.com"))
+    assert wrong_destination("Don't open WhatsApp",route("open WhatsApp"))
+    assert wrong_destination("Feel",route("open Calculator"))
+    assert !wrong_destination("Open WhatsApp Web",route("open https://web.whatsapp.com"))
+    assert !wrong_destination("Open Calculator then read",route("open Calculator; read"))
+}
+test "routine steps are direct, text entry and submission remain deliberate" {
+    for a in route("open Calculator; list_apps; wait 5; read; scroll down; done").steps {
+        assert !needs_review(a,"Open Calculator and read")
+    }
+    assert !needs_review(action("open_url","https://example.org"),"open https://example.org")
+    assert needs_review(action("open_url","https://example.org"),"Open a website")
+    for a in route("type hello; click Send; key return").steps {
+        assert needs_review(a,"open WhatsApp")
+    }
+}

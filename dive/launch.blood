@@ -1,0 +1,154 @@
+namespace dive
+
+// The dispatcher, the desktop guard and every planner share this catalogue.
+// Display names may be localized. Only a verified bundle ID identifies an app.
+struct NativeApp { name:str, bundle:str, aliases:str }
+fn native_apps() -> Vec<NativeApp> {
+    [
+        NativeApp{name:"WhatsApp",bundle:"net.whatsapp.WhatsApp",aliases:"whats app|what's app|whatsapp.app|וואטסאפ|וואטס אפ|וואטספ|וואצאפ|וואצ אפ|ווטסאפ|ווטס אפ|ווצאפ|ווצ אפ|ואטסאפ|ואטס אפ|ואצאפ|וטסאפ|וצאפ|וואטסאפפ"},
+        NativeApp{name:"Calculator",bundle:"com.apple.calculator",aliases:"calc|מחשבון"},
+        NativeApp{name:"Notes",bundle:"com.apple.Notes",aliases:"פתקים|הערות|נוטס"},
+        NativeApp{name:"TextEdit",bundle:"com.apple.TextEdit",aliases:"text edit|טקסט אדיט|עורך הטקסט"},
+        NativeApp{name:"Safari",bundle:"com.apple.Safari",aliases:"ספארי|ספארי של אפל"},
+        NativeApp{name:"Calendar",bundle:"com.apple.iCal",aliases:"ical|לוח שנה|לוח השנה|יומן"},
+        NativeApp{name:"Maps",bundle:"com.apple.Maps",aliases:"apple maps|מפות"},
+        NativeApp{name:"Finder",bundle:"com.apple.finder",aliases:"פיינדר|פינדר"},
+        NativeApp{name:"Preview",bundle:"com.apple.Preview",aliases:"תצוגה מקדימה|פריוויו"},
+        NativeApp{name:"Reminders",bundle:"com.apple.reminders",aliases:"תזכורות"},
+        NativeApp{name:"Music",bundle:"com.apple.Music",aliases:"apple music|מוזיקה|מוסיקה|אפל מיוזיק"},
+        NativeApp{name:"Chess",bundle:"com.apple.Chess",aliases:"שחמט"},
+        NativeApp{name:"Clock",bundle:"com.apple.clock",aliases:"שעון"},
+        NativeApp{name:"Mail",bundle:"com.apple.mail",aliases:"apple mail|דואר|מייל"},
+        NativeApp{name:"Google Chrome",bundle:"com.google.Chrome",aliases:"chrome|כרום|גוגל כרום"},
+        NativeApp{name:"Dia",bundle:"company.thebrowser.dia",aliases:"דיה|דיא"},
+        NativeApp{name:"Firefox",bundle:"org.mozilla.firefox",aliases:"mozilla firefox|פיירפוקס"},
+        NativeApp{name:"Freeform",bundle:"com.apple.freeform",aliases:"free form|פריפורם"},
+        NativeApp{name:"Pages",bundle:"com.apple.iWork.Pages",aliases:"פייג'ס|פייג׳ס"}
+    ]
+}
+fn app_catalog() -> str {
+    let names:Vec<str>=[]
+    for app in native_apps() { names.push(app.name.clone()) }
+    std.text.join(names,", ")
+}
+fn native_bundle(name:str) -> str {
+    for app in native_apps() { if app.name==name { return app.bundle.clone() } }
+    ""
+}
+fn app_name(name:str) -> str {
+    let key=std.text.ascii_lower_str(name.trim())
+    if key.is_empty() || key.len>100 || key.contains("|") { return "" }
+    for app in native_apps() {
+        if key==std.text.ascii_lower_str(app.name) || "|${app.aliases}|".contains("|$key|") { return app.name.clone() }
+    }
+    ""
+}
+fn launch_name(target:str) -> str {
+    if target.is_empty() { return "" }
+    let name=app_name(target)
+    if !name.is_empty() { return name }
+    // A Hebrew definite article or preposition may be attached to the name.
+    for prefix in ["לה","ל","ה"] {
+        if target.starts_with(prefix) {
+            let found=app_name(target[prefix.len..target.len])
+            if !found.is_empty() { return found }
+        }
+    }
+    ""
+}
+// A wider safety check for compound requests. A mention alone never launches.
+fn mentions_whatsapp(text:str) -> bool {
+    let low=std.text.ascii_lower_str(text).replace("’","'").replace("-","").replace("־","")
+    let packed=std.text.join(std.text.split_whitespace(low),"")
+    for app in native_apps() {
+        if app.name!="WhatsApp" { continue }
+        if packed.contains("whatsapp") { return true }
+        for alias in app.aliases.split("|") {
+            if packed.contains(alias.replace(" ","")) { return true }
+        }
+    }
+    false
+}
+fn launch_trim(text:str,heads:Vec<str>,tails:Vec<str>) -> str {
+    let x=text.clone()
+    for pass in 0..7u64 {
+        let before=x.len
+        for h in heads {
+            if x.starts_with("$h ") { x=x[h.len+1..x.len].trim();break }
+        }
+        for t in tails {
+            if x.ends_with(" $t") { x=x[0..x.len-t.len-1].trim();break }
+        }
+        if before==x.len { break }
+    }
+    x
+}
+fn launch_target(text:str) -> str {
+    if text.len>380 || text.contains("\n") || text.contains("\r") || text.contains(";") || text.contains("\0") { return "" }
+    let low=std.text.ascii_lower_str(text.trim()).replace("־"," ").replace("-"," ").replace("’","'").replace(","," ").replace("“"," ").replace("”"," ").replace("\""," ")
+    while low.ends_with(".") || low.ends_with("!") || low.ends_with("?") { low=low[0..low.len-1].trim() }
+    let cleaned=std.text.join(std.text.split_whitespace(low.replace("?"," "))," ").replace("whats app","whatsapp").replace("what's app","whatsapp")
+    let ask=launch_trim(cleaned,
+        ["ei","hey","היי","הי","אתה שומע אותי אם כן","את שומעת אותי אם כן","שומע אותי אם כן","can you hear me if so",
+         "please","can you","could you","would you","kindly","i want you to","i'd like you to","would you mind","בבקשה","אנא","אפשר","אתה יכול","את יכולה","תוכל","תוכלי","אני רוצה","בוא","רק"],
+        ["please","for me","now","thank you","thanks","on my mac","on the mac","on my computer","בבקשה","תודה רבה","תודה","עכשיו","רגע","אצלי","במחשב שלי","במחשב","על המחשב שלי","על המחשב","על המק שלי","על המק","במק שלי","במק"])
+    for verb in ["open up","open","launch","start","bring up","switch to","go to","show me","opening",
+                 "פתח","פתחי","תפתח","תפתחי","תפתחו","לפתוח","שתפתח","שתפתחי","הפעל","הפעילי","תפעיל","תפעילי","להפעיל","שתפעיל","כנס","תיכנס","תכנס","תיכנסי","תעבור","עבור","תעלה","תעלי","נפתח"] {
+        if ask.starts_with("$verb ") {
+            return launch_trim(ask[verb.len+1..ask.len].clone(),
+                ["please","the","my","native","desktop","app","application","לי","בבקשה","רגע","עכשיו","רק","את","ה","ל","של","אפליקציית","אפליקצית","האפליקציה","אפליקציה","היישום","הישום","תוכנת","התוכנה"],
+                ["desktop app","native app","desktop application","desktop","application","app","באפליקציה","באפליקציה עצמה","דסקטופ","למחשב"])
+        }
+    }
+    ""
+}
+fn native_launch(text:str) -> str { launch_name(launch_target(text)) }
+fn whatsapp_web_target(target:str) -> bool {
+    if target=="web.whatsapp.com" || target=="https://web.whatsapp.com" || target=="https://web.whatsapp.com/" { return true }
+    for ending in [" web"," ווב"," וב"," בדפדפן"," באינטרנט"," in the browser"," in my browser"," in a browser"] {
+        if target.ends_with(ending) && launch_name(target[0..target.len-ending.len])=="WhatsApp" { return true }
+    }
+    false
+}
+fn explicit_whatsapp_web(text:str) -> bool { whatsapp_web_target(launch_target(text)) }
+
+test "native launch maps full Hebrew and English utterances to WhatsApp" {
+    for phrase in ["Ei  אתה שומע אותי? אם כן, תפתח לי את וואטסאפ.","פתח את הוואטסאפ בבקשה!",
+                   "היי, אתה שומע אותי? אם כן, תפתח לי את ווטסאפ.","תפתח לי את הוואטסאפ בבקשה.","פתח את וואטסאפ","תפתחי בבקשה את וואטס־אפ!",
+                   "אתה יכול לפתוח לי רגע את הווצאפ?","אפשר לפתוח לי את האפליקציה של WhatsApp במחשב שלי?",
+                   "תיכנס לוואטסאפ","אני רוצה שתפתח לי את האפליקציה וואטסאפ.",
+                   "Please open WhatsApp.","Can you please launch the WhatsApp desktop app for me?",
+                   "Switch to Whats App","Open the WhatsApp app, please!"] {
+        assert native_launch(phrase)=="WhatsApp"
+        assert mentions_whatsapp(phrase)
+        assert command(phrase)==action("open_app","WhatsApp")
+        assert !explicit_whatsapp_web(phrase)
+    }
+    assert native_bundle("WhatsApp")=="net.whatsapp.WhatsApp"
+    assert native_launch("פתח לי בבקשה את המחשבון.")=="Calculator"
+    assert native_launch("Open Google Chrome")=="Google Chrome"
+    assert mentions_whatsapp("תחפש משהו בוואטסאפ ואז פתח מחשבון")
+    assert !mentions_whatsapp("פתח את המחשבון")
+}
+test "native launch preserves explicit web intent and does not truncate compound tasks" {
+    for s in ["Open WhatsApp Web","פתח את וואטסאפ ווב","תפתח לי את הווטסאפ בדפדפן","open https://web.whatsapp.com/"] {
+        assert native_launch(s)==""
+        assert explicit_whatsapp_web(s)
+        assert command(s)==action("open_url","https://web.whatsapp.com/")
+    }
+    for s in ["Don't open WhatsApp","Open WhatsApp and write a message","Open WhatsApp; type Hello",
+              "תפתח לי את הוואטסאפ ותכתוב הודעה","אל תפתח וואטסאפ","חפש את וואטסאפ",
+              "פתח את וואטסאפ ואז לחץ","open WhatsApp web and log in","open WhatsApp|Calculator","open https://example.org"] {
+        assert native_launch(s)==""
+        assert !explicit_whatsapp_web(s)
+        assert command(s).tool!="open_app"
+    }
+}
+test "native launch catalogue and planner capabilities stay in sync" {
+    let tools=prompt("Mac","",World {})
+    for app in native_apps() {
+        assert native_launch("Open ${app.name}")==app.name
+        assert app_name(app.name)==app.name && !native_bundle(app.name).is_empty()
+        assert tools.contains(app.name)
+    }
+}

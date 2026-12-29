@@ -12,6 +12,7 @@ struct Agenda {
     round: u64 = 0, inspected_pid: i32 = 0
 }
 struct Session {
+    diagnostics: Diagnostics = Diagnostics {}
     game:MatchBot=MatchBot {}
     show: Show = Show {}
     paths_page:u64=0
@@ -87,6 +88,7 @@ fn close_worker(mut children: Vec<Child>) needs { IO, UI } {
 
 fn cancel(mut s: Session, reason: str) needs { IO, UI, std.sys.Clock } {
     close_worker(mut s.planner)
+    if s.dest.deadline!=0 { s.dest=MacState {} }
     s.run += 1
     s.job = Agenda {status:reason.clone()}
     s.stack = []
@@ -113,7 +115,8 @@ fn replace_binding(mut s: Session, b: Binding) needs { Mac, IO, UI, std.sys.Cloc
         return
     }
     let changed = s.binding.target != b.target
-    if changed || s.job.status == "Planning" || s.job.status=="Observe" {
+    if changed { s.dest=MacState {} }
+    if (changed && (active(s.job) || s.stack.len()>0 || s.job.status!="Ready")) || s.job.status == "Planning" || s.job.status=="Observe" {
         cancel(mut s,if changed { "Target changed · plan cleared" } else { "Previous request retired" })
     }
     close_worker(mut s.planner)
@@ -138,6 +141,23 @@ fn accepted(mut s: Session) needs { std.sys.Clock } {
     if !permits(p,s.binding.target) {
         s.job.status = "Rejected"; s.notice = "Invalid batch"; s.tick += 1; return
     }
+    if s.binding.target=="Mac" {
+        let proposed=""
+        for a in p.steps {
+            if a.tool=="open_app" {
+                proposed=app_name(a.arg)
+                log(mut s,1,"Proposed app",proposed,0)
+            } else if a.tool=="open_url" {
+                log(mut s,1,"Proposed URL",diagnostic_destination(a.tool,a.arg),0)
+            }
+        }
+        if wrong_destination(s.job.goal,p) {
+            s.job.status="Rejected"
+            s.notice="App mismatch · try Open and the app name"
+            log(mut s,2,"Launch mismatch",proposed,0)
+            return
+        }
+    }
     s.probation=false
     s.job.origin = s.binding.model.clone()
     s.job.latency = s.last_plan
@@ -151,7 +171,7 @@ fn accepted(mut s: Session) needs { std.sys.Clock } {
     log(mut s,2,"Validated","${s.binding.target} · ${p.steps.len()} steps",0)
 }
 
-fn active(j: Agenda) -> bool { j.status == "Running" || j.status == "Planning" || j.status == "Review" || j.status=="Observe" }
+fn active(j: Agenda) -> bool { j.status=="Launching" || j.status == "Running" || j.status == "Planning" || j.status == "Review" || j.status=="Observe" }
 
 fn resume_last(mut s: Session) needs { std.sys.Clock } {
     if s.stack.len() == 0 { s.notice = "No suspended tasks"; s.tick += 1; return }
@@ -249,6 +269,23 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
         let idle = rt_poll(mut s.planner[0])
         if !idle.is_empty() || std.sys.Clock.now()-s.planner[0].started > 30000000000 { close_worker(mut s.planner) }
     }
+    // macOS can accept a cold launch before publishing the new process.
+    // Wait without blocking the UI or dispatching input to a stale target.
+    if s.dest.deadline!=0 {
+        if running(s.dest.name) is .Some(app) {
+            s.dest.pid=Desk.pid(app)
+            s.dest.deadline=0
+            let receipt="Observed ${s.dest.name} · PID ${s.dest.pid}"
+            report(mut s.xo,receipt)?
+            if s.job.status=="Launching" { s.notice="${s.dest.name} is open";s.job.status="Complete" }
+            log(mut s,4,"macOS receipt",receipt,0)
+        } else if now()>=s.dest.deadline {
+            let name=s.dest.name.clone()
+            s.dest=MacState {}
+            fail_job(mut s,"Launch timeout · $name")
+            return
+        } else { return }
+    }
     if s.job.status != "Running" || s.job.paused || now() < s.job.due { return }
     if s.job.at >= s.job.plan.steps.len() {
         s.job.status = "Complete"
@@ -265,7 +302,7 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
     if s.binding.target == "Mac" && s.dest.pid==0 && !s.dest.name.is_empty() {
         if running(s.dest.name) is .Some(app) { s.dest.pid=Desk.pid(app) }
     }
-    if s.binding.target == "Mac" && !s.job.approved && a.tool != "wait" && a.tool != "done" {
+    if s.binding.target == "Mac" && !s.job.approved && needs_review(a,s.job.goal) {
         s.job.status = "Review"
         s.notice = "Review ${a.tool} · ${a.arg}"
         log(mut s,2,"Needs approval","${a.tool}   ${a.arg}",0)

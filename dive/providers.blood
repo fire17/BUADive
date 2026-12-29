@@ -130,7 +130,7 @@ fn prompt(target: str, goal: str, w: World) -> str {
     let tools = if target == "Studio" {
         "type_text, submit, toggle, increment, search, scroll, clear, draw (house or sun), done. Use toggle for Enable Turbo, increment for Increment Counter. Current Studio: ${std.json.encode(w)}"
     } else {
-        "open_app (Calculator, Notes, Safari, Calendar, TextEdit, Finder), open_url (HTTPS), search, list_apps, list_files (Downloads only), inspect_ui, click (exact button title), type_text, key (return,tab), scroll (up,down), wait (milliseconds), done. For a button task without labels, open the app, wait 500 ms then end this batch with inspect_ui to request an observation. Never guess button titles. When provided labels, continue without opening the app again"
+        "open_app (${app_catalog()}), open_url (HTTPS), search, list_apps, list_files (Downloads only), inspect_ui, click (exact button title), type_text, key (return,tab), scroll (up,down), wait (milliseconds), done. Use open_app with the exact native app name. For WhatsApp or וואטסאפ use open_app with arg WhatsApp. Only an explicit WhatsApp Web request calls for open_url https://web.whatsapp.com/. Never substitute a browser or search for a native app. For a button task without labels, open the app, wait 500 ms then end this batch with inspect_ui to request an observation. Never guess button titles. When provided labels, continue without opening the app again"
     }
     "You plan desktop actions. Never run tools. Return only JSON {\"steps\":[{\"tool\":\"open_app\",\"arg\":\"Calculator\"}]}. Each step requires tool and arg strings. Use empty arg for buttons. Allowed tools for $target: $tools. Do not invent verbs. Task: $goal"
 }

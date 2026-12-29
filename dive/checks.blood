@@ -145,6 +145,8 @@ fn integration(dir: str) needs { Desk,Mac,UI,IO,std.sys.Clock,std.sys.Fs,std.sys
     assert s.job.status=="Rejected" && s.world.count==3
     replace_binding(mut s,Binding {target:"Mac"})?
     submit(mut s,"open Calculator")?
+    assert s.job.status=="Running" && !needs_review(s.job.plan.steps[0],s.job.goal)
+    submit(mut s,"type Hello")?
     advance(mut s)?
     assert s.job.status=="Review" && s.job.at==0
     replace_binding(mut s,Binding {})?

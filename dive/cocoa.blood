@@ -73,6 +73,9 @@ extern service UI {
     @objc("setBezeled:") fn bezel(o: Obj, b: bool)
     @objc("setDrawsBackground:") fn fill(o: Obj, b: bool)
     @objc("setLineBreakMode:") fn clip(o: Obj, mode: u64)
+    @objc("cell") fn cell(o:Obj) -> Obj
+    @objc("setWraps:") fn wraps(o:Obj,yes:bool)
+    @objc("setScrollable:") fn scrollable(o:Obj,yes:bool)
     @objc("setUsesSingleLineMode:") fn single(o: Obj, b: bool)
     @objc("setFocusRingType:") fn focusRing(o: Obj, mode: u64)
     @objc_class("NSDate") fn dates() -> Obj
@@ -86,6 +89,17 @@ extern service UI {
     @objc("modifierFlags") fn modifiers(o: Obj) -> u64
     @objc("firstResponder") fn responder(o: Obj) -> Obj
     @objc("paste:") fn paste(o: Obj, s: u64)
+    @objc("cut:") fn cut(o:Obj,s:u64)
+    @objc("hasMarkedText") fn marked(o:Obj) -> bool
+    @objc("string") fn editorText(o:Obj) -> Obj
+    @objc("lengthOfBytesUsingEncoding:") fn bytes(o:Obj,enc:u64) -> u64
+    @objc("setAccessibilityLabel:") fn axLabel(o:Obj,label:Obj)
+    @objc_class("NSAppearance") fn appearances() -> Obj
+    @objc("appearanceNamed:") fn appearance(o:Obj,name:Obj) -> Option<Obj>
+    @objc("setAppearance:") fn setAppearance(o:Obj,style:Obj)
+    @objc("undoManager") fn history(o:Obj) -> Option<Obj>
+    @objc("undo") fn undo(o:Obj)
+    @objc("redo") fn redo(o:Obj)
     @objc("copy:") fn copy(o: Obj, s: u64)
     @objc("selectAll:") fn all(o: Obj, s: u64)
     @objc("currentEditor") fn editor(o: Obj) -> Option<Obj>
@@ -136,6 +150,9 @@ fn field(parent: Obj, x: f64, y: f64, w: f64, hint: str) -> Obj needs { UI, Mac 
     UI.bezel(o,false)
     UI.fill(o,false)
     UI.single(o,true)
+    UI.wraps(UI.cell(o),false)
+    UI.scrollable(UI.cell(o),true)
+    UI.clip(o,2)
     UI.focusRing(o,1)
     UI.ink(o,color(0x122338))
     UI.setFont(o, UI.font(UI.fonts(),15.0,0.0))
