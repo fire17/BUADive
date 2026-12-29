@@ -1,0 +1,250 @@
+namespace dive
+
+fn local_check(dir: str, use_rt: bool, goal: str) needs { Mac, UI, IO, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, love.Error } {
+    let b = if use_rt { Binding {provider: "RealTalk",model:REALTIME,target:"Mac"} } else { Binding {provider: "Ollama",model:"qwen3:0.6b",target:"Mac"} }
+    let xo = bus(b)?
+    request(mut xo,goal)?
+    let start = std.sys.Clock.now()
+    let task = prompt(b.target,xo.peek("planner.request") ?? "",World {})
+    let .Some(child) = ask(b,task,dir) else { std.sys.Stdio.write_out("Cannot start model\n")?; return }
+    defer cleanup(child)
+    loop {
+        let r = poll_answer(mut child,b)
+        if !r.is_empty() {
+            let ms = (std.sys.Clock.now()-start)/1000000
+            std.sys.Stdio.write_out("$r ${ms} ms ${child.answer}\n")?
+            if r != "ready" { return }
+            let result = parse_reply(child.answer)
+            deliver(mut xo,result)?
+            assert xo.peek("gate.verdict") == .Some("Mac")
+            assert result.steps[0] == action("open_app","Calculator")
+            return
+        }
+        std.sys.Clock.sleep(std.time.millis(8))
+    }
+}
+
+const BATCH: str = "Type Love in the query field, submit the query, toggle Enable Turbo, increment the counter once, then finish with done."
+fn warm_check(dir: str) needs { Mac, UI, IO, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, love.Error } {
+    let b = Binding {provider:"RealTalk",model:REALTIME}
+    let xo = bus(b)?
+    let t = std.sys.Clock.now()
+    let .Some(c) = ask(b,prompt(b.target,BATCH,World {}),dir) else { std.sys.Stdio.write_out("start failed\n")?; return }
+    defer cleanup(c)
+    let start = t
+    let next = 0u64
+    let rounds = 0u64
+    loop {
+        let now = std.sys.Clock.now()
+        if now-t > 32000000000 { std.sys.Stdio.write_out("timeout\n")?; return }
+        if next > 0 && now >= next && c.phase == 14 {
+            if !rt_turn(mut c,prompt(b.target,BATCH,World {})) { return }
+            next = 0
+            start = now
+        }
+        let r = poll_answer(mut c,b)
+        if r == "ready" {
+            let ms = (std.sys.Clock.now()-start)/1000000
+            let p = parse_reply(c.answer)
+            deliver(mut xo,p)?
+            let good = p == route(SAMPLE)
+            std.sys.Stdio.write_out("round $rounds  $ms ms  exact $good  ${c.answer}\n")?
+            rounds += 1
+            if rounds == 3 { return }
+            next = now+300000000
+        } else if !r.is_empty() { std.sys.Stdio.write_out("$r\n")?; return }
+        std.sys.Clock.sleep(std.time.millis(6))
+    }
+}
+
+fn vision_bench() needs { std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    let pixels: [u8;20736]=[0;20736]
+    let prev=Frame {}
+    let next=Frame {}
+    let times: Vec<u64>=[]
+    let digest=0u64
+    for i in 0..20736u64 { pixels[i]=((i*31+i/7)%256).to_u8() }
+    frame(mut prev,pixels)
+    for t in 0..21u64 {
+        let start=std.sys.Clock.now()
+        for j in 0..500u64 {
+            let pos=((t*500+j)*137)%20736
+            pixels[pos]=255-pixels[pos]
+            frame(mut next,pixels)
+            let d=difference(prev,next)
+            digest+=d.dirty+d.count+(d.total.to_f32()/5184.0*100.0).to_u64()+(d.edge.to_f32()/5184.0*100.0).to_u64()+(d.peak.to_f32()/108.0*100.0).to_u64()
+        }
+        let ns=(std.sys.Clock.now()-start)/500
+        if t>0 { times.push(ns) }
+    }
+    times.sort()
+    std.sys.Stdio.write_out("Vision digest $digest, p50 ${times[9]} ns, p95 ${times[18]} ns per frame + diff\n")?
+}
+
+fn engine_bench() needs { std.sys.Clock,std.sys.Stdio } fails { love.Error,std.sys.IoError } {
+    let xo=bus(Binding {})?
+    let times: Vec<u64>=[]
+    let all=0u64
+    for trial in 0..10100u64 {
+        let w=World {}
+        let start=std.sys.Clock.now()
+        request(mut xo,SAMPLE)?
+        let plan=parse_reply(xo.peek("plan.accepted") ?? "")
+        for a in plan.steps {
+            let old=w.clone()
+            let value=perform(mut w,a)
+            assert verify(old,w,a)
+            report(mut xo,value)?
+        }
+        let ns=std.sys.Clock.now()-start
+        if trial>=100 { times.push(ns) }
+        assert w.count==1 && w.turbo && w.submitted=="Love"
+        all+=w.count
+    }
+    times.sort()
+    std.sys.Stdio.write_out("Studio $all batches, p50 ${times[4999]} ns, p95 ${times[9499]} ns\n")?
+}
+
+// An in-process rehearsal on the production queue, including mid-batch changes.
+// The desktop branch stops at review. No desktop action is authorized here.
+fn integration(dir: str) needs { Desk,Mac,UI,IO,std.sys.Clock,std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError,love.Error } {
+    let s=begin(dir)?
+    replace_binding(mut s,Binding {})?
+    submit(mut s,SAMPLE)?
+    advance(mut s)?
+    assert s.job.at==1 && s.world.field=="Love"
+    let adaptive=stage_flow(std.sys.Fs.read_text("flows/Adaptive.love") ?? "") ?? { assert false; return }
+    pace_now(mut s,adaptive)?
+    advance(mut s)?
+    assert s.job.at==2 && s.world.submitted=="Love"
+    assert s.job.due>now()
+    let rev=s.generation
+    replace_binding(mut s,Binding {provider:"Missing",model:"unknown"})?
+    assert s.generation==rev && s.job.at==2
+    replace_binding(mut s,Binding {provider:"Ollama",model:"qwen3:0.6b"})?
+    assert s.world.field=="Love" && s.job.at==2 && s.job.origin=="Rules"
+    assert describe(s,1)=="Rules" && s.binding.model=="qwen3:0.6b"
+    replace_binding(mut s,Binding {})?
+    let full=stage_flow(std.sys.Fs.read_text("flows/Full.love") ?? "") ?? { assert false; return }
+    pace_now(mut s,full)?
+    submit(mut s,"+ increment")?
+    assert s.stack.len()==1
+    advance(mut s)?
+    advance(mut s)?
+    assert s.job.at==2 && s.stack.len()==0
+    for i in 0..5u64 { advance(mut s)? }
+    assert s.job.status=="Complete" && s.world.count==2 && s.world.turbo
+    submit(mut s,"increment; increment")?
+    advance(mut s)?
+    cancel(mut s,"test")
+    advance(mut s)?
+    assert s.world.count==3
+    submit(mut s,"increment; invalid")?
+    assert s.job.status=="Rejected" && s.world.count==3
+    replace_binding(mut s,Binding {target:"Mac"})?
+    submit(mut s,"open Calculator")?
+    advance(mut s)?
+    assert s.job.status=="Review" && s.job.at==0
+    replace_binding(mut s,Binding {})?
+    assert !active(s.job)
+    for i in 0..62u64 {
+        submit(mut s,"increment")?
+        advance(mut s)?
+        advance(mut s)?
+    }
+    assert s.log.len()==240 && s.world.count==65
+    let restored=replay_world(s,s.log[0].id) ?? { assert false; return }
+    assert restored.count<s.world.count
+    let export=export_trace(s)
+    assert !(decoded(export) is .Null)
+    let names=list_apps()
+    assert !names.is_empty()
+    std.sys.Stdio.write_out("PASS  live XO · pacing · hot swap · pause stack · cancel · gate · replay · trace · NSWorkspace\n")?
+}
+
+fn voice_check(dir: str, pcm: str) needs { IO,UI,Mac,std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError } {
+    let path="$dir/listen.json"
+    std.sys.write_text(path,"{\"v\":1,\"name\":\"BUA Dive isolated voice\",\"memory\":\"none\",\"languages\":[\"he\",\"en\"],\"delay\":\"low\"}")?
+    let silent="{\"mic\":${q("$dir/test.pcm")},\"light\":${q("$dir/light")}}"
+    let rt=locate("realtalk")
+    let args: Vec<str> =["-u","REALTALK_MAIN","REALTALK_HOME=$dir/quiet","REALTALK_SHARED=$dir/ear","REALTALK_PRETEND=$silent",rt.clone(),"engine","--profile",path.clone()]
+    let .Some(c)=spawn("env",args,dir) else { assert false; return }
+    defer cleanup(c)
+    let fed=false
+    let partials=0u64
+    while std.sys.Clock.now()-c.started<20000000000 {
+        let _=collect(mut c)
+        for line in lines(mut c) {
+            let row=decoded(line)
+            let kind=string(row,"is")
+            if kind=="ready" && string(row,"mode")=="off" {
+                assert string(row,"version")=="1.18"
+                assert send(c,"{\"do\":\"mode\",\"mode\":\"dictate\"}\n")
+            }
+            if kind=="mic" && std.json.encode(member(row,"open"))=="true" && !fed {
+                let data=std.sys.Fs.read_regular_bounded(pcm,1000000)?
+                std.sys.Fs.write("$dir/test.pcm",data.into_vec())?
+                fed=true
+            }
+            if kind=="user" {
+                partials+=1
+                if std.json.encode(member(row,"done"))=="true" {
+                    let words=string(row,"text")
+                    std.sys.Stdio.write_out("Dictation $partials events · $words\n")?
+                    assert !words.is_empty()
+                    return
+                }
+            }
+            if kind=="problem" { std.sys.Stdio.write_out("Voice unavailable\n")?; return }
+        }
+        std.sys.Clock.sleep(std.time.millis(12))
+    }
+    std.sys.Stdio.write_out("No transcript within 20s\n")?
+}
+
+// Two live planning turns. The observation is synthetic. This entry never
+// enters the desktop dispatch loop, even with an unexpected provider reply.
+fn feedback_check(dir: str) needs { Mac, UI, IO, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { love.Error, std.sys.IoError } {
+    let s=begin(dir)?
+    replace_binding(mut s,Binding {target:"Mac",provider:"RealTalk",model:REALTIME})?
+    defer close_worker(mut s.planner)
+    let goal="Open Calculator. Inspect its UI before clicking the button for digit seven. Use its exact title from the observation. Finish after one click."
+    let t=now()
+    submit(mut s,goal)?
+    for turn in 0..2u64 {
+        let start=now()
+        while now()-t<45000000 {
+            let result=poll_answer(mut s.planner[0],s.binding)
+            if result=="ready" { break }
+            if !result.is_empty() { std.sys.Stdio.write_out("$result\n")?; assert false; return }
+            std.sys.Clock.sleep(std.time.millis(8))
+        }
+        let raw=s.planner[0].answer.clone()
+        accept_proposal(mut s,raw)?
+        let p=s.job.plan.clone()
+        std.sys.Stdio.write_out("Turn $turn · ${(now()-start)/1000} ms · raw $raw\nValidated ${std.json.encode(p)}\n")?
+        assert s.job.status=="Running" && !s.job.approved
+        if turn==0 {
+            assert p.steps[0]==action("open_app","Calculator")
+            assert p.steps[p.steps.len()-1].tool=="inspect_ui"
+            for a in p.steps { assert a.tool=="open_app" || a.tool=="wait" || a.tool=="inspect_ui" }
+            let obs="24 controls · buttons  Nine [9]  Seven [7]  One [1]  Plus [+]"
+            report(mut s.xo,obs)?
+            s.job.at=p.steps.len()
+            s.job.status="Observe"
+            s.dest=MacState {name:"Calculator",pid:1}
+            s.job.inspected_pid=1
+            assert can_continue(s.binding,s.job,obs)
+            while s.planner[0].phase==13 && now()-t<15000000 {
+                let _=rt_poll(mut s.planner[0])
+                std.sys.Clock.sleep(std.time.millis(8))
+            }
+            propose_again(mut s,obs)?
+            assert s.job.status=="Planning" && s.job.round==1
+        } else {
+            assert p.steps[0]==action("click","Seven [7]")
+            assert p.steps.len()==1 || (p.steps.len()==2 && p.steps[1].tool=="done")
+        }
+    }
+    std.sys.Stdio.write_out("PASS RealTalk · inspect → exact label · no desktop dispatch\n")?
+}

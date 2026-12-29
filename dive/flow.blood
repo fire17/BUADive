@@ -1,0 +1,59 @@
+namespace dive
+
+// The finite domain lets us check every branch at activation, then dispatch
+// in constant time. A script cannot grant itself execution permission.
+@derive(std.Json)
+struct Delivery { service: flow.Service, states: Vec<flow.Signal>, event: flow.Signal }
+@derive(std.Json)
+struct Effect { line: u64, kind: str, name: str, value: i64 }
+@derive(std.Json)
+struct Receipt { effects: Vec<Effect>, stopped: bool }
+@derive(Eq)
+struct Pacing { title: str = "Full", delay: [u64;3] = [0,0,0] }
+
+fn stage_flow(source: str) -> Option<Pacing> {
+    let plan=std.json.decode<flow.Plan>(flow.compile_flow(source)) ?? return .None
+    if plan.services.len()!=1 || plan.inputs.len()!=1 || plan.states.len()!=0 || plan.tests.len()!=3 { return .None }
+    let svc=plan.services[0]
+    if svc.mock || svc.trigger!="action" || svc.name!="pacing" || plan.title.is_empty() || plan.title.len>32 { return .None }
+    let result=Pacing {title:plan.title.clone()}
+    for i in 0..3u64 {
+        let d=Delivery {service:svc.clone(),states:[],event:flow.Signal {name:"action",value:i.to_i64()}}
+        let raw=flow.deliver(std.json.encode(d))
+        let receipt=std.json.decode<Receipt>(raw) ?? return .None
+        if receipt.stopped { return .None }
+        let emitted=false
+        for e in receipt.effects {
+            if e.kind=="let" || e.kind=="when" { continue }
+            if emitted || e.kind!="emit" || e.name!="delay" || e.value<0 || e.value>3000 { return .None }
+            emitted=true
+            result.delay[i]=e.value.to_u64()
+        }
+        if !emitted { return .None }
+        let found=false
+        for testCase in plan.tests {
+            if testCase.input.name=="action" && testCase.input.value==i.to_i64() &&
+               testCase.expect.name=="delay" && testCase.expect.value==result.delay[i].to_i64() { found=true }
+        }
+        if !found { return .None }
+    }
+    .Some(result)
+}
+fn class_of(a: Action) -> u64 {
+    match a.tool {
+        "open_app" | "open_url" | "open_folder" | "search" => 1,
+        "inspect_ui" | "list_apps" | "list_files" | "done" => 2,
+        _ => 0
+    }
+}
+
+fn pace_now(mut s: Session,b: Pacing) needs { std.sys.Clock } fails { love.Error } {
+    s.old=s.policy.clone()
+    s.policy=b.clone()
+    s.xo.put("scheduler.policy",b.title.clone())?
+    let _=s.xo.drain(8)?
+    s.generation+=1
+    let note="${b.title} · ${b.delay[0]} / ${b.delay[1]} / ${b.delay[2]} ms"
+    s.notice=note.clone()
+    log(mut s,2,"Scheduler swapped",note,0)
+}

@@ -1,0 +1,258 @@
+namespace dive
+
+// Child tasks use separate pipes. Only available bytes are collected per frame.
+// No shell, implicit model fallback, file upload or project context.
+extern service IO {
+    @objc_class("NSTask") fn tasks() -> Obj
+    @objc_class("NSPipe") fn pipes() -> Obj
+    @objc_class("NSFileHandle") fn handles() -> Obj
+    @objc("fileHandleWithNullDevice") fn nullDev(o: Obj) -> Obj
+    @objc_class("NSMutableArray") fn array() -> Obj
+    @objc("addObject:") fn append(o: Obj,v: Obj)
+    @objc("setLaunchPath:") fn executable(o: Obj, p: Obj)
+    @objc("setArguments:") fn args(o: Obj, a: Obj)
+    @objc("setCurrentDirectoryPath:") fn cwd(o: Obj, p: Obj)
+    @objc("launchAndReturnError:") fn launch(o: Obj, err: u64) -> bool
+    @objc("isRunning") fn running(o: Obj) -> bool
+    @objc("terminationStatus") fn code(o: Obj) -> i32
+    @objc("terminate") fn stop(o: Obj)
+    @objc("setStandardInput:") fn stdin(o: Obj, p: Obj)
+    @objc("setStandardOutput:") fn stdout(o: Obj, p: Obj)
+    @objc("setStandardError:") fn stderr(o: Obj, p: Obj)
+    @objc("fileHandleForReading") fn reader(o: Obj) -> Obj
+    @objc("fileHandleForWriting") fn writer(o: Obj) -> Obj
+    @objc("fileDescriptor") fn fd(o: Obj) -> i32
+    @objc("closeFile") fn close(o: Obj)
+    @objc_class("NSFileManager") fn files() -> Obj
+    @objc("defaultManager") fn manager(o: Obj) -> Obj
+    @objc("isExecutableFileAtPath:") fn exists(o: Obj,p: Obj) -> bool
+    fn home() -> Obj = "NSHomeDirectory"
+    fn read(fd: i32,mut b: [u8]) -> i64 = "read"
+    fn write(fd: i32,b: [u8]) -> i64 = "write"
+    fn available(fd: i32, op: u64, ...mut n: i32) -> i32 = "ioctl"
+    fn ignore(sig: i32, fnptr: u64) -> u64 = "signal"
+}
+struct Child {
+    task: Obj
+    input: Obj
+    output: Obj
+    started: u64
+    buffer: Vec<u8> = []
+    status: str = "Starting"
+    sid: str = ""
+    answer: str = ""
+    prompt: str = ""
+    phase: u64 = 0
+    directory: str = ""
+    calls: u64 = 0
+}
+
+fn locate(bin: str) -> str needs { Mac, IO } {
+    let home = unpack(IO.home())
+    for dir in ["/usr/bin", "$home/.local/bin", "$home/.opencode/bin", "$home/.bun/bin", "/opt/homebrew/bin", "/usr/local/bin", "/Library/Frameworks/Python.framework/Versions/3.12/bin"] {
+        let path = "$dir/$bin"
+        if IO.exists(IO.manager(IO.files()),ns(path)) { return path }
+    }
+    ""
+}
+fn spawn(bin: str, args: Vec<str>, cwd: str) -> Option<Child> needs { Mac, UI, IO, std.sys.Clock } {
+    let path = locate(bin)
+    if path.is_empty() { return .None }
+    let task = UI.create(IO.tasks())
+    let input = Mac.auto(UI.create(IO.pipes()))
+    let output = Mac.auto(UI.create(IO.pipes()))
+    let list = Mac.auto(UI.create(IO.array()))
+    for arg in args { IO.append(list,ns(arg)) }
+    IO.executable(task,ns(path))
+    IO.args(task,list)
+    IO.cwd(task,ns(cwd))
+    IO.stdin(task,input)
+    IO.stdout(task,output)
+    IO.stderr(task,IO.nullDev(IO.handles()))
+    if !IO.launch(task,0) { UI.release(task); return .None }
+    .Some(Child { task,input: UI.hold(IO.writer(input)),output: UI.hold(IO.reader(output)),started: std.sys.Clock.now(),directory: cwd.clone() })
+}
+fn send(c: Child,s: str) -> bool needs { IO } {
+    if s.len > 8192 { return false }
+    IO.write(IO.fd(c.input),s) == s.len.to_i64()
+}
+fn cleanup(c: Child) needs { IO, UI } {
+    if IO.running(c.task) { IO.stop(c.task) }
+    UI.release(c.input)
+    UI.release(c.output)
+    UI.release(c.task)
+}
+fn collect(mut c: Child) -> bool needs { IO } {
+    let buf: [u8;16384] = [0;16384]
+    let fd = IO.fd(c.output)
+    let ready = 0i32
+    if IO.available(fd,0x4004667f,mut ready) != 0 || ready <= 0 { return false }
+    let n = IO.read(fd,mut buf)
+    if n <= 0 { return false }
+    for i in 0..n.to_u64() { c.buffer.push(buf[i]) }
+    true
+}
+
+fn member(v: std.json.Value,k: str) -> std.json.Value { v.get(k) ?? .Null }
+fn string(v: std.json.Value,k: str) -> str {
+    if member(v,k) is .Str { value } { return value.clone() }
+    ""
+}
+fn decoded(s: str) -> std.json.Value { std.json.decode<std.json.Value>(s) ?? .Null }
+fn q(s: str) -> str { std.json.encode(s) }
+
+fn prompt(target: str, goal: str, w: World) -> str {
+    let tools = if target == "Studio" {
+        "type_text, submit, toggle, increment, search, scroll, clear, draw (house or sun), done. Use toggle for Enable Turbo, increment for Increment Counter. Current Studio: ${std.json.encode(w)}"
+    } else {
+        "open_app (Calculator, Notes, Safari, Calendar, TextEdit, Finder), open_url (HTTPS), search, list_apps, list_files (Downloads only), inspect_ui, click (exact button title), type_text, key (return,tab), scroll (up,down), wait (milliseconds), done. For a button task without labels, open the app, wait 500 ms then end this batch with inspect_ui to request an observation. Never guess button titles. When provided labels, continue without opening the app again"
+    }
+    "You plan desktop actions. Never run tools. Return only JSON {\"steps\":[{\"tool\":\"open_app\",\"arg\":\"Calculator\"}]}. Each step requires tool and arg strings. Use empty arg for buttons. Allowed tools for $target: $tools. Do not invent verbs. Task: $goal"
+}
+
+fn rpc(mut c: Child,phase: u64,method: str,params: str) -> bool needs { IO } {
+    c.phase = phase
+    c.status = method.clone()
+    send(c,"{\"jsonrpc\":\"2.0\",\"id\":$phase,\"method\":\"$method\",\"params\":$params}\n")
+}
+
+fn acp_line(mut c: Child, b: Binding, line: str) -> str needs { IO } {
+    let v = decoded(line)
+    let method = string(v,"method")
+    let params = member(v,"params")
+    let id = std.json.encode(member(v,"id"))
+    let sid = q(c.sid)
+    if !method.is_empty() {
+        if id != "null" {
+            let reject = if method == "session/request_permission" { "\"result\":{\"outcome\":{\"outcome\":\"cancelled\"}}" }
+                else { "\"error\":{\"code\":-32601,\"message\":\"No client tools\"}" }
+            let _ = send(c,"{\"jsonrpc\":\"2.0\",\"id\":$id,$reject}\n")
+        } else if method == "session/update" && string(params,"sessionId") == c.sid && c.phase == 5 {
+            let u = member(params,"update")
+            if string(u,"sessionUpdate") == "agent_message_chunk" {
+                c.answer.push(string(member(u,"content"),"text"))
+            }
+        }
+        return ""
+    }
+    if id != "${c.phase}" { return "" }
+    let r = member(v,"result")
+    if r is .Null { return "Provider rejected ${c.status}. Check login and model." }
+    if c.phase == 5 {
+        if string(r,"stopReason") != "end_turn" { return "Provider stopped before a complete plan" }
+        c.phase = 6
+        return "ready"
+    }
+    let ok = false
+    if c.phase == 1 && b.provider == "Antigravity" {
+        ok = rpc(mut c,2,"authenticate","{\"methodId\":\"oauth-personal\"}")
+    } else if c.phase <= 2 {
+        let dir = q(c.directory)
+        ok = rpc(mut c,3,"session/new","{\"cwd\":$dir,\"mcpServers\":[]}")
+    } else if c.phase == 3 {
+        c.sid = string(r,"sessionId")
+        if c.sid.is_empty() { return "Missing session ID" }
+        let name = q(c.sid)
+        let model = q(b.model)
+        if b.provider == "OpenCode" {
+            ok = rpc(mut c,4,"session/set_config_option","{\"sessionId\":$name,\"configId\":\"model\",\"value\":$model}")
+        } else {
+            ok = rpc(mut c,4,"session/set_model","{\"sessionId\":$name,\"modelId\":$model}")
+        }
+    } else if c.phase == 4 {
+        let text = q(c.prompt)
+        ok = rpc(mut c,5,"session/prompt","{\"sessionId\":$sid,\"prompt\":[{\"type\":\"text\",\"text\":$text}]}")
+    }
+    if !ok { return "Provider pipe closed" }
+    ""
+}
+
+fn provider_bin(provider: str) -> str {
+    match provider {
+        "Antigravity" => "agy", "OpenCode" => "opencode", "Codex" => "codex",
+        "Claude" => "claude", "Ollama" | "LM Studio" => "curl", _ => ""
+    }
+}
+
+fn ask(b: Binding, task: str, cwd: str) -> Option<Child> needs { IO, UI, Mac, std.sys.Clock, std.sys.Fs } {
+    if b.provider == "RealTalk" { return rt_start(b,cwd,task) }
+    let bin = provider_bin(b.provider)
+    let args: Vec<str> = ["acp"]
+    let body = ""
+    let model = q(b.model)
+    let content = q(task)
+    if bin == "curl" {
+        let url = "http://127.0.0.1:11434/api/generate"
+        body = "{\"model\":$model,\"prompt\":$content,\"stream\":false,\"think\":false,\"format\":\"json\",\"options\":{\"temperature\":0,\"num_predict\":420}}"
+        if b.provider == "LM Studio" {
+            url = "http://127.0.0.1:1234/v1/chat/completions"
+            body = "{\"model\":$model,\"messages\":[{\"role\":\"user\",\"content\":$content}],\"temperature\":0,\"max_tokens\":420}"
+        }
+        args = ["-q","-fsS","--noproxy","*","--max-time","45","-H","Content-Type: application/json","--data-binary","@-",url]
+    } else if bin == "codex" {
+        args = ["exec","--ignore-user-config","--ephemeral","--skip-git-repo-check","--sandbox","read-only","-c","model_reasoning_effort=\"low\"","--model",b.model.clone(),"-"]
+        body = task.clone()
+    } else if bin == "claude" {
+        args = ["-p","--tools","","--no-session-persistence","--model",b.model.clone()]
+        body = task.clone()
+    }
+    let .Some(c) = spawn(bin,args,cwd) else { return .None }
+    if !body.is_empty() {
+        c.status = "Waiting for ${b.model}"
+        if !send(c,body) { cleanup(c); return .None }
+        IO.close(c.input)
+    } else {
+        c.prompt = task.clone()
+        if !rpc(mut c,1,"initialize","{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false}}}") {
+            cleanup(c); return .None
+        }
+    }
+    .Some(c)
+}
+
+fn poll_answer(mut c: Child,b: Binding) -> str needs { IO, std.sys.Clock } {
+    if std.sys.Clock.now()-c.started > 60000000000 { return "Provider timeout" }
+    if b.provider == "RealTalk" { return rt_poll(mut c) }
+    let live = IO.running(c.task)
+    let more = collect(mut c)
+    if c.buffer.len() > 524288 || c.answer.len > 32768 { return "Oversized reply" }
+    if c.phase != 0 {
+        let start = 0u64
+        for i in 0..c.buffer.len() {
+            if c.buffer[i] == 10 {
+                let line = std.text.from_utf8_lossy(c.buffer.view_of()[start..i])
+                start = i+1
+                let outcome = acp_line(mut c,b,line)
+                if !outcome.is_empty() { return outcome }
+            }
+        }
+        if start > 0 {
+            let tail: Vec<u8> = []
+            for i in start..c.buffer.len() { tail.push(c.buffer[i]) }
+            c.buffer = move tail
+        }
+        if !live && !more { return "ACP session closed" }
+        return ""
+    }
+    if live || more { return "" }
+    if IO.code(c.task) != 0 { return "Provider unavailable. Check service, model and sign-in." }
+    let reply = std.text.from_utf8_lossy(c.buffer.view_of())
+    if b.provider == "Ollama" { c.answer = string(decoded(reply),"response") }
+    else if b.provider == "LM Studio" {
+        let top = member(decoded(reply),"choices").at(0) ?? std.json.Value.Null
+        c.answer = string(member(top,"message"),"content")
+    } else { c.answer = reply.clone() }
+    "ready"
+}
+
+fn parse_reply(raw: str) -> Plan {
+    let clean = raw.trim().replace("\u{60}\u{60}\u{60}json","").replace("\u{60}\u{60}\u{60}","").trim()
+    let p = std.json.decode<Plan>(clean) ?? Plan {steps: []}
+    for i in 0..p.steps.len() {
+        let a = p.steps[i].clone()
+        if (a.tool == "toggle" && a.arg == "Enable Turbo") ||
+            (a.tool == "increment" && a.arg == "Increment Counter") ||
+            (a.tool == "submit" && a.arg == "Submit Query") { p.steps[i].arg = "" }
+    }
+    p
+}

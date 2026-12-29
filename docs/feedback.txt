@@ -1,0 +1,5 @@
+Turn 0 · 2893 ms · raw {"steps":[{"tool":"open_app","arg":"Calculator"},{"tool":"wait","arg":"500"},{"tool":"inspect_ui","arg":""},{"tool":"click","arg":"7"}]}
+Validated {"steps":[{"tool":"open_app","arg":"Calculator"},{"tool":"wait","arg":"500"},{"tool":"inspect_ui","arg":""}]}
+Turn 1 · 787 ms · raw {"steps":[{"tool":"click","arg":"Seven [7]"}]}
+Validated {"steps":[{"tool":"click","arg":"Seven [7]"}]}
+PASS RealTalk · inspect → exact label · no desktop dispatch

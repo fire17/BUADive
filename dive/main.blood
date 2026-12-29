@@ -1,0 +1,24 @@
+namespace dive
+pub fn main() fails { std.os.Errno, std.sys.IoError, love.Error } {
+    provide { std.sys.Host, std.os.Libc, Mac, UI, IO, Desk, Alert, Pixels } {
+        let p = Mac.pool()
+        assert qualify(Binding {})?
+        let args = std.os.args()
+        let _ = IO.ignore(13,1)
+        let dir = std.os.temp_dir(std.sys.temp_dir(),"buadive")?
+        defer { let _ = std.os.remove_all(dir) ?? () }
+        if args.len() > 0 && (args[0] == "--ollama" || args[0] == "--rt") { local_check(dir,args[0] == "--rt",if args.len()>1 { args[1] } else { "Open Calculator" })? }
+        if args.len() > 0 && args[0] == "--warm" { warm_check(dir)? }
+        if args.len()>0 && args[0]=="--bench" { engine_bench()?; vision_bench()? }
+        if args.len()>0 && args[0]=="--integration" { integration(dir)? }
+        if args.len()==2 && args[0]=="--voice-check" { voice_check(dir,args[1])? }
+        if args.len()>0 && args[0]=="--original" { upstream_check(dir)? }
+        if args.len()>0 && args[0]=="--feedback" { feedback_check(dir)? }
+        if args.len()>0 && args[0]=="--ui-check" { ui_check(dir)? }
+        if args.len() == 0 { app(dir,false,false,false)? }
+        else if args[0]=="--demo" { app(dir,true,false,false)? }
+        else if args[0]=="--live-sample" { app(dir,false,true,false)? }
+        else if args[0]=="--tour" { app(dir,false,true,true)? }
+        Mac.drain(p)
+    }
+}

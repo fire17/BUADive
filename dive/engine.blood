@@ -1,0 +1,249 @@
+namespace dive
+
+// A route is an ordered list of instructions. Only these verbs cross the
+// execution boundary. Plans are data. No action is evaluated as a shell command.
+@derive(Eq, std.Json)
+struct Action { tool: str, arg: str }
+
+@derive(Eq, std.Json)
+struct Plan { steps: Vec<Action> }
+
+@derive(Eq, std.Json)
+struct Binding {
+    provider: str = "Local"
+    model: str = "Rules"
+    target: str = "Studio"
+}
+
+fn action(verb: str, text: str) -> Action { Action { tool: verb.clone(), arg: text.clone() } }
+
+fn command(s: str) -> Action {
+    let raw = s.trim()
+    let low = std.text.ascii_lower_str(raw)
+    let k = low.find(" ") ?? low.len
+    let arg = if k < low.len { raw[k+1..raw.len].trim() } else { "" }
+    let value = std.text.ascii_lower_str(arg)
+    match low[0..k] {
+        "open" | "launch" | "פתח" | "תפתח" | "פתחי" => {
+            if value.starts_with("https://") { return action("open_url", arg) }
+            if value == "downloads" || value == "הורדות" { return action("open_folder","Downloads") }
+            if value == "youtube" || value == "יוטיוב" { return action("open_url","https://www.youtube.com/") }
+            if value == "github" { return action("open_url","https://github.com/") }
+            if value == "מחשבון" || value == "את המחשבון בבקשה" || value == "את המחשבון" { return action("open_app","Calculator") }
+            action("open_app",arg)
+        }
+        "type" | "write" | "כתוב" | "הקלד" => action("type_text",arg),
+        "search" | "חפש" => action("search",arg),
+        "click" | "לחץ" => action("click",arg),
+        "scroll" | "גלול" => action("scroll",if value == "למטה" { "down" } else if value == "למעלה" { "up" } else { value }),
+        "wait" | "חכה" => action("wait",value),
+        "key" | "press" => action("key",value),
+        "inspect" | "observe" | "list_apps" => action("list_apps",""),
+        "read" => action("inspect_ui",""),
+        "list_files" => action("list_files",if value=="downloads" { "Downloads" } else { arg }),
+        "submit" | "שלח" => action("submit",""),
+        "turbo" | "toggle" => action("toggle",""),
+        "increment" | "count" => action("increment",""),
+        "draw" | "צייר" => action("draw",arg),
+        "clear" | "reset" | "נקה" => action("clear",""),
+        "done" => action("done",arg),
+        _ => action("unknown",raw)
+    }
+}
+
+fn route(s: str) -> Plan {
+    let p = Plan { steps: [] }
+    for part in s.replace(" and then ", ";").replace(" then ", ";").replace(" ואז ", ";").split(";") {
+        if !part.trim().is_empty() { p.steps.push(move command(part)) }
+    }
+    p
+}
+
+fn studio(a: Action) -> bool {
+    match a.tool {
+        "type_text" | "search" | "open_app" | "open_url" => !a.arg.is_empty(),
+        "draw" => a.arg=="house" || a.arg=="sun" || a.arg=="בית" || a.arg=="שמש",
+        "toggle" | "increment" | "clear" | "submit" | "done" | "list_apps" | "open_folder" | "inspect_ui" => true,
+        "scroll" => a.arg == "up" || a.arg == "down",
+        "wait" => (std.text.parse_u64(a.arg) ?? 99999) <= 10000,
+        "key" => a.arg == "return" || a.arg == "enter" || a.arg == "tab",
+        "click" => a.arg == "Submit Query" || a.arg == "Enable Turbo" || a.arg == "Increment Counter",
+        _ => false
+    }
+}
+
+fn app_name(name: str) -> str {
+    match std.text.ascii_lower_str(name) {
+        "calculator" | "calc" => "Calculator",
+        "notes" => "Notes", "textedit" => "TextEdit", "safari" => "Safari",
+        "calendar" => "Calendar", "maps" => "Maps", "finder" => "Finder",
+        "preview" => "Preview", "reminders" => "Reminders", "music" => "Music",
+        "chess" => "Chess", "clock" => "Clock", "mail" => "Mail",
+        "chrome" | "google chrome" => "Google Chrome", "blender" => "Blender",
+        "firefox" => "Firefox", "freeform" => "Freeform", "pages" => "Pages",
+        _ => ""
+    }
+}
+
+fn desktop(a: Action) -> bool {
+    match a.tool {
+        "open_app" => !app_name(a.arg).is_empty(),
+        "open_url" => a.arg.starts_with("https://") && a.arg.len > 8 && !a.arg.contains(" ") && !a.arg.contains("@"),
+        "open_folder" | "list_files" => a.arg == "Downloads",
+        "type_text" | "click" => a.arg.len > 0,
+        "scroll" | "wait" | "key" | "done" | "list_apps" | "inspect_ui" | "search" => studio(a),
+        _ => false
+    }
+}
+
+fn permits(p: Plan, target: str) -> bool {
+    if p.steps.len() == 0 || p.steps.len() > 32 { return false }
+    for a in p.steps {
+        if a.arg.len > 512 || a.arg.contains("\n") || a.arg.contains("\r") || a.arg.contains("\0") { return false }
+        if target == "Studio" { if !studio(a) { return false } }
+        else if target == "Mac" { if !desktop(a) { return false } }
+        else { return false }
+    }
+    true
+}
+
+fn rules(move n: love.Notice<str>) -> Vec<love.Write<str>> {
+    let encoded = std.json.encode(if n.value==ORIGINAL_TASK { route("type BUADive; submit; toggle; increment; done") } else { route(n.value) })
+    [love.Write.set("planner.reply", encoded.clone()), love.Write.event("plan.ready", encoded)]
+}
+
+fn remote(move n: love.Notice<str>) -> Vec<love.Write<str>> {
+    [love.Write.set("planner.request",n.value)]
+}
+
+fn gate(s: str, target: str) -> Vec<love.Write<str>> {
+    let p = std.json.decode<Plan>(s) ?? Plan {steps: []}
+    if !permits(p, target) { return [love.Write.set("gate.verdict","reject"),love.Write.set("plan.accepted","")] }
+    [love.Write.set("gate.verdict",target.clone()),love.Write.set("plan.accepted",s.clone())]
+}
+
+fn rehearsal(move n: love.Notice<str>) -> Vec<love.Write<str>> { gate(n.value,"Studio") }
+fn guarded(move n: love.Notice<str>) -> Vec<love.Write<str>> { gate(n.value,"Mac") }
+fn observe(move n: love.Notice<str>) -> Vec<love.Write<str>> {
+    [love.Write.set("view.last",n.value),love.Write.set("view.cause","${n.cause}")]
+}
+
+fn wire(mut xo: love.Graph<str>, b: Binding) fails { love.Error } {
+    if b.provider == "Local" { bind xo.agent.plan(rules) }
+    else { bind xo.agent.plan(remote) }
+    if b.target == "Studio" { bind xo.agent.validate(rehearsal) }
+    else { bind xo.agent.validate(guarded) }
+    put xo.binding.provider(b.provider.clone())?
+    put xo.binding.model(b.model.clone())?
+    put xo.binding.target(b.target.clone())?
+    let _ = xo.drain(20)?
+}
+
+fn bus(b: Binding) -> love.Graph<str> fails { love.Error } {
+    let xo = love.Graph.new<str>()
+    wire(mut xo,b)?
+    bind xo.agent.observe(observe)
+    let _ = on xo.input.request -> xo.agent.plan?
+    let _ = on xo.plan.ready -> xo.agent.validate?
+    let _ = on xo.tool.result -> xo.agent.observe?
+    xo
+}
+
+fn request(mut xo: love.Graph<str>, s: str) fails { love.Error } {
+    put xo.gate.verdict("pending")?
+    put xo.plan.accepted("")?
+    put xo.planner.reply("")?
+    put xo.planner.request("")?
+    put xo.planner.upstream("")?
+    put xo.input.latest(s.clone())?
+    emit xo.input.request(s.clone())?
+    let _ = xo.drain(32)?
+}
+
+fn deliver(mut xo: love.Graph<str>, p: Plan) fails { love.Error } {
+    let text = std.json.encode(p)
+    put xo.planner.reply(text.clone())?
+    emit xo.plan.ready(text.clone())?
+    let _ = xo.drain(32)?
+}
+
+fn report(mut xo: love.Graph<str>, result: str) fails { love.Error } {
+    emit xo.tool.result(result.clone())?
+    let _ = xo.drain(16)?
+}
+
+@derive(Eq, std.Json)
+struct World {
+    field: str = ""
+    submitted: str = ""
+    turbo: bool = false
+    count: u64 = 0
+    scroll: i64 = 0
+    focus: str = "Query"
+    drawing: str = ""
+}
+
+fn perform(mut w: World, a: Action) -> str {
+    match a.tool {
+        "type_text" => { w.field = a.arg.clone(); w.focus = "Query" }
+        "search" => { w.field = a.arg.clone(); w.submitted = a.arg.clone() }
+        "submit" | "key" => { if a.arg == "tab" { w.focus = "Submit Query" } else { w.submitted = w.field.clone() } }
+        "increment" => w.count += 1,
+        "toggle" => w.turbo = !w.turbo,
+        "clear" => w = World {},
+        "scroll" => w.scroll += if a.arg == "up" { -1 } else { 1 },
+        "draw" => w.drawing = a.arg.clone(),
+        "open_app" | "open_url" | "open_folder" => w.focus = a.arg.clone(),
+        "list_apps" => return "Studio • ${w.focus}",
+        "inspect_ui" => return "Query • Submit Query • Enable Turbo • Increment Counter",
+        "click" => {
+            if a.arg == "Submit Query" { w.submitted = w.field.clone() }
+            if a.arg == "Enable Turbo" { w.turbo = !w.turbo }
+            if a.arg == "Increment Counter" { w.count += 1 }
+        }
+        "done" => return if a.arg.is_empty() { "Done" } else { a.arg.clone() },
+        _ => {}
+    }
+    "Count ${w.count}   ·   Turbo ${w.turbo}   ·   ${w.focus}"
+}
+
+fn verify(before: World, after: World, a: Action) -> bool {
+    match a.tool {
+        "increment" => after.count == before.count + 1,
+        "toggle" => after.turbo != before.turbo,
+        "submit" => after.submitted == before.field,
+        "type_text" => after.field == a.arg,
+        "search" => after.submitted == a.arg,
+        "draw" => after.drawing == a.arg,
+        "clear" => after == World {},
+        "open_app" | "open_url" | "open_folder" => after.focus == a.arg,
+        "scroll" => after.scroll != before.scroll,
+        "click" => if a.arg == "Enable Turbo" { after.turbo != before.turbo }
+            else if a.arg == "Increment Counter" { after.count == before.count + 1 }
+            else { after.submitted == before.field },
+        _ => true
+    }
+}
+
+const SAMPLE: str = "type Love; submit; toggle; increment; done"
+
+fn qualify(b: Binding) -> bool fails { love.Error } {
+    if b.model.trim().is_empty() || b.model.len > 120 || b.model.starts_with("-") || b.model.contains("\n") { return false }
+    if b.target != "Mac" && b.target != "Studio" { return false }
+    let xo = bus(b)?
+    request(mut xo, "open Calculator")?
+    if b.provider != "Local" {
+        if xo.peek("planner.request") != .Some("open Calculator") { return false }
+        deliver(mut xo,route("open Calculator"))?
+    }
+    if xo.peek("gate.verdict") != .Some(b.target.clone()) { return false }
+    deliver(mut xo,route("open Calculator; unknown action"))?
+    if xo.peek("gate.verdict") != .Some("reject") { return false }
+    let w = World {}
+    for a in route(SAMPLE).steps {
+        let old = w.clone()
+        let _ = perform(mut w,a)
+        if !verify(old,w,a) { return false }
+    }
+    w.count == 1 && w.turbo && w.submitted == "Love"
+}

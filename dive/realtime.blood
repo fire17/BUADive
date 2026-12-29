@@ -1,0 +1,104 @@
+namespace dive
+
+// The installed RealTalk engine owns its own authentication, voice and network.
+// The Love side knows only the published v1 line protocol.
+const REALTIME: str = "gpt-realtime-2.1"
+
+fn rt_profile(b: Binding) -> str {
+    let model = q(b.model)
+    let system = q("BUA Dive. For every numbered request, even repeated requests, call propose immediately, exactly once. Echo its request_id in the request_id field. Never answer aloud before calling propose. Propose with the entire ordered plan. The tool only proposes. You cannot perform desktop actions. Never claim execution. Do not call again if rejected. Return only steps requested, no explanations. For Studio buttons use submit, toggle, increment. Required arg must be empty for buttons. Do not add a done step unless explicitly requested.")
+    "{\"v\":1,\"name\":\"BUA Dive Love\",\"memory\":\"none\",\"languages\":[\"he\",\"en\"],\"model\":$model,\"effort\":\"low\",\"persona\":$system,\"tools\":[{\"name\":\"propose\",\"description\":\"Propose one ordered batch for local review. Never execute.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"request_id\":{\"type\":\"integer\"},\"steps\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"tool\":{\"type\":\"string\"},\"arg\":{\"type\":\"string\"}},\"required\":[\"tool\",\"arg\"],\"additionalProperties\":false}}},\"required\":[\"request_id\",\"steps\"],\"additionalProperties\":false}}]}"
+}
+
+fn rt_start(b: Binding, dir: str, text: str) -> Option<Child> needs { IO, UI, Mac, std.sys.Clock, std.sys.Fs } {
+    let rt = locate("realtalk")
+    if rt.is_empty() || !b.model.starts_with("gpt-realtime") { return .None }
+    let path = "$dir/planner.json"
+    let saved = try { std.sys.write_text(path,if text==fixture_input() { fixture_profile(b) } else { rt_profile(b) })?; true } catch { _ => false }
+    if !saved { return .None }
+    // FileMic is RealTalk's silent device. The microphone, Caps Lock light
+    // and exclusive ear are isolated. No mock server or auth override.
+    let silent = "{\"mic\":${q("$dir/no-audio.pcm")},\"light\":${q("$dir/light")}}"
+    let args: Vec<str> = ["-u","REALTALK_MAIN","REALTALK_HOME=$dir/quiet","REALTALK_SHARED=$dir/ear","REALTALK_PRETEND=$silent",rt.clone(),"engine","--profile",path.clone()]
+    let .Some(c) = spawn("env",args,dir) else { return .None }
+    c.phase = 10
+    c.prompt = text.clone()
+    c.status = "RealTalk · engine"
+    .Some(c)
+}
+
+fn rt_turn(mut c: Child, text: str) -> bool needs { IO, std.sys.Clock } {
+    c.phase = 12
+    c.calls += 1
+    c.status = "RealTalk · planning"
+    c.started = std.sys.Clock.now()
+    c.answer = ""
+    let msg = "New independent request_id ${c.calls}. Use propose now. $text"
+    send(c,"{\"do\":\"type\",\"text\":${q(msg)}}\n")
+}
+
+fn rt_line(mut c: Child, row: std.json.Value) -> str needs { IO, std.sys.Clock } {
+    let kind = string(row,"is")
+    let mode = string(row,"mode")
+    if c.phase == 13 && kind == "reply" && member(row,"done") is .Bool {value} && value { c.phase = 14; return "" }
+    if kind == "problem" { return "RealTalk: ${string(row,"text")}" }
+    if kind == "ready" && mode == "off" && c.phase == 10 {
+        if string(row,"version") != "1.18" || std.json.encode(member(row,"v")) != "1" {
+            return "Unsupported RealTalk version for silent input"
+        }
+        c.phase = 11
+        c.status = "RealTalk · connecting"
+        if !send(c,"{\"do\":\"mode\",\"mode\":\"talk\"}\n") { return "RealTalk disconnected" }
+    } else if kind == "ready" && mode == "talk" && c.phase == 11 {
+        let task = c.prompt.clone()
+        if !rt_turn(mut c,task) { return "RealTalk disconnected" }
+    } else if kind == "tool" {
+        let id = string(row,"id")
+        if id.is_empty() { return "Missing tool identity" }
+        let args = member(row,"args")
+        let good = c.phase == 12 && string(row,"name") == "propose" && std.json.encode(member(args,"request_id")) == "${c.calls}"
+        let ok = if good { "true" } else { "false" }
+        let reply = "{\"do\":\"result\",\"id\":${q(id)},\"output\":{\"ok\":$ok,\"executed\":false,\"status\":\"proposal received for validation only\"}}\n"
+        if !send(c,reply) { return "RealTalk disconnected" }
+        if !good { return "Unexpected or repeated tool" }
+        c.phase = 13
+        let steps = std.json.encode(member(args,"steps"))
+        c.answer = "{\"steps\":$steps}"
+        return "ready"
+    } else if kind == "reply" && c.phase == 12 && member(row,"done") is .Bool {value} && value && !string(row,"text").is_empty() {
+        return "RealTalk replied without a plan"
+    }
+    ""
+}
+
+// Keep incomplete UTF-8 and JSON in the pipe buffer until a complete line arrives.
+fn lines(mut c: Child) -> Vec<str> {
+    let start = 0u64
+    let out: Vec<str> = []
+    for i in 0..c.buffer.len() {
+        if c.buffer[i] == 10 {
+            out.push(std.text.from_utf8_lossy(c.buffer.view_of()[start..i]))
+            start = i+1
+        }
+    }
+    if start > 0 {
+        let tail: Vec<u8> = []
+        for i in start..c.buffer.len() { tail.push(c.buffer[i]) }
+        c.buffer = move tail
+    }
+    out
+}
+
+fn rt_poll(mut c: Child) -> str needs { IO, std.sys.Clock } {
+    let more = collect(mut c)
+    if c.buffer.len() > 131072 { return "Oversized RealTalk frame" }
+    let ready=false
+    for line in lines(mut c) {
+        let outcome = rt_line(mut c,decoded(line))
+        if outcome=="ready" { ready=true }
+        else if !outcome.is_empty() { return outcome }
+    }
+    if ready { return "ready" }
+    if !more && !IO.running(c.task) { return "RealTalk exited" }
+    ""
+}

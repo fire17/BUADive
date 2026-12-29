@@ -1,0 +1,240 @@
+namespace dive
+
+const DARK: u64 = 0x111e2c
+const INK: u64 = 0x142435
+const TEAL: u64 = 0x006e62
+const SEA: u64 = 0x62ecbf
+const SUB: u64 = 0x55677c
+const DIM: u64 = 0xadbfce
+const PAPER: u64 = 0xffffff
+const CLOUD: u64 = 0xeff3f5
+const EDGE: u64 = 0xd8e1e7
+const WHITE: u64 = 0xf6fbff
+const RED: u64 = 0xaf353e
+const PROVIDERS: [str;8] = ["RealTalk","Local","Ollama","Antigravity","Codex","OpenCode","Claude","LM Studio"]
+const MODELS: [str;8] = [REALTIME,"Rules","qwen3:0.6b","gemini-helium-low","gpt-6.1-terra","opencode/deepseek-v4.1-flash-free","sonnet","local-model"]
+const NODES: [str;6] = ["Input","Planner","Policy","Executor","Observer","Timeline"]
+const PATHS: [str;6] = ["input.request","agent.plan","agent.validate","tool.result","agent.observe","view.last"]
+
+fn txt(v: Obj,x: f64,y: f64,w: f64,s: str,size: f64,c: u64) needs { Mac,UI } {
+    label(v,x,y,w,s,size,c,0.03,false)
+}
+fn bold(v: Obj,x: f64,y: f64,w: f64,s: str,size: f64,c: u64) needs { Mac,UI } {
+    label(v,x,y,w,s,size,c,0.45,false)
+}
+fn code(v: Obj,x: f64,y: f64,w: f64,s: str,c: u64) needs { Mac,UI } {
+    label(v,x,y,w,s,11.0,c,-1.0,false)
+}
+fn line(v: Obj,x: f64,y: f64,w: f64,c: u64) needs { Mac,UI } { box(v,x,y,w,1.0,c,0.0) }
+fn hit(mut sh: Shell,x: f64,y: f64,w: f64,h: f64,id: str) {
+    sh.hits.push(move Hit { r:rect(x,y,w,h),id:id.clone() })
+}
+fn button(mut sh: Shell,v: Obj,x: f64,y: f64,w: f64,h: f64,id: str,s: str,bg: u64,ink: u64) needs { UI,Mac } {
+    box(v,x,y,w,h,bg,7.0)
+    label(v,x+2.0,y+(h-17.0)/2.0,w-4.0,s,13.0,ink,0.36,true)
+    hit(mut sh,x,y,w,h,id)
+}
+fn last(s: Session,stage: u64) -> Option<Entry> {
+    let n=s.log.len()
+    while n>0 {
+        n-=1
+        if s.log[n].stage==stage { return .Some(s.log[n].clone()) }
+    }
+    .None
+}
+fn stamp(e: Entry) -> str {
+    let ms=e.time_us/1000
+    "+${ms/1000}.${(ms%1000)/100}${(ms%100)/10}${ms%10}"
+}
+fn describe(s: Session,i: u64) -> str {
+    match i {
+        0 => if s.speech.len()>0 { "RealTalk voice" } else { "Text / steering" },
+        1 => if !s.job.origin.is_empty() { s.job.origin.clone() } else { s.binding.model.clone() },
+        2 => if s.binding.target=="Mac" { "Per-action consent" } else { "Studio only" },
+        3 => if s.job.at>0 && s.job.at<=s.job.plan.steps.len() { s.job.plan.steps[s.job.at-1].tool.clone() } else { s.binding.target.clone() },
+        4 => if s.binding.target=="Studio" { "State check" } else { "AppKit / AX" },
+        _ => "${s.seq} events"
+    }
+}
+fn graph(mut sh: Shell,v: Obj,s: Session) needs { Mac,UI } {
+    box(v,414.0,77.0,660.0,286.0,DARK,15.0)
+    code(v,435.0,94.0,320.0,"XO   /   ${s.xo.size()} paths    •    revision ${s.xo.revision()}",DIM)
+    label(v,813.0,93.0,239.0,"${s.xo.pending()} queued   ·   ${s.stack.len()} suspended",12.0,DIM,0.1,false)
+    for i in 0..6u64 {
+        let x=435.0+(if i<3 { i } else { 5-i }).to_f64()*219.0
+        let y=if i<3 { 125.0 } else { 244.0 }
+        let current=s.stage==i
+        let lit=s.selected==i
+        let shade=if current { SEA } else if lit { 0x92aaffu64 } else { 0x344757u64 }
+        let a=if current { 0x153d3du64 } else { 0x1b2c3cu64 }
+        box(v,x,y,181.0,83.0,shade,10.0)
+        box(v,x+1.0,y+1.0,179.0,81.0,a,9.0)
+        let fg=if current { SEA } else { WHITE }
+        bold(v,x+13.0,y+10.0,131.0,NODES[i],15.0,fg)
+        code(v,x+147.0,y+12.0,26.0,"0${i+1}",if current { SEA } else { DIM })
+        txt(v,x+13.0,y+34.0,159.0,describe(s,i),12.0,WHITE)
+        let t=if i==1 && !s.job.origin.is_empty() { pretty(s.job.latency) } else if last(s,i) is .Some(e) { if e.cost_us>0 { pretty(e.cost_us) } else { stamp(e) } } else { "—" }
+        code(v,x+13.0,y+56.0,160.0,t,if current { SEA } else { DIM })
+        hit(mut sh,x,y,181.0,83.0,"node$i")
+        if i==0 || i==1 || i==4 || i==5 {
+            label(v,x+182.0,y+26.0,36.0,if i<3 { "⟶" } else { "⟵" },21.0,if current { SEA } else { 0x849aabu64 },0.0,true)
+        }
+    }
+    label(v,940.0,207.0,46.0,"↓",22.0,SEA,0.15,true)
+    code(v,435.0,337.0,332.0,"${s.view}    /    xo.${PATHS[s.selected]}",SEA)
+    txt(v,798.0,336.0,268.0,"Select a stage to inspect its last event",11.5,DIM)
+    hit(mut sh,430.0,332.0,305.0,27.0,"follow")
+}
+fn trace(mut sh: Shell,v: Obj,s: Session,top: f64,count: u64) needs { Mac,UI } {
+    bold(v,417.0,top,154.0,"Event log",17.0,INK)
+    button(mut sh,v,824.0,top-1.0,62.0,25.0,"older","Older",EDGE,INK)
+    button(mut sh,v,891.0,top-1.0,64.0,25.0,"latest","Live",EDGE,INK)
+    button(mut sh,v,960.0,top-1.0,114.0,25.0,"copy","Copy JSON",EDGE,INK)
+    let n=s.log.len()
+    for i in 0..count {
+        if i+s.offset>=n { break }
+        let e=s.log[n-1-i-s.offset]
+        let y=top+36.0+i.to_f64()*27.0
+        line(v,417.0,y-4.0,655.0,EDGE)
+        code(v,417.0,y,86.0,stamp(e),SUB)
+        box(v,501.0,y+5.0,7.0,7.0,if e.stage==2 { 0xec9851u64 } else { TEAL },3.5)
+        bold(v,517.0,y-1.0,167.0,e.event,12.5,INK)
+        txt(v,685.0,y-1.0,292.0,e.detail,12.5,SUB)
+        if e.cost_us>0 { code(v,991.0,y,82.0,pretty(e.cost_us),TEAL) }
+        hit(mut sh,414.0,y-3.0,655.0,26.0,"entry${e.id}")
+    }
+}
+fn compare(v: Obj,s: Session) needs { Mac,UI } {
+    box(v,414.0,77.0,660.0,121.0,DARK,13.0)
+    code(v,435.0,95.0,600.0,"UPSTREAM   /   DEMO.md   /   27cbdc7",SEA)
+    bold(v,435.0,118.0,600.0,"Antigravity   →   Gemini Helium   ·   Low",21.0,WHITE)
+    txt(v,435.0,156.0,615.0,"Active   ·   ${s.binding.model}      |      Plan   ·   ${s.job.origin}   ${pretty(s.last_plan)}",14.0,DIM)
+    bold(v,417.0,221.0,620.0,"Published Windows results   /   v3",18.0,INK)
+    txt(v,417.0,254.0,650.0,"Five steps, low effort. Warm model time and cold end-to-end time.",13.0,SUB)
+    let models=["DeepSeek V4.1 Flash","GPT-6.1 Terra","GPT-6 Luna","Gemini Helium","GPT-6.2 Sol","GPT-6.3 Astra","Gemini 4 Neon"]
+    let providers=["OpenCode","Codex","Codex","Antigravity","Codex","Codex","Antigravity"]
+    let warm=[2108u64,2475,3063,3469,3650,3930,4451]
+    let cold=[6516u64,7293,8206,9099,7858,7337,8359]
+    for i in 0..7u64 {
+        let y=297.0+i.to_f64()*40.0
+        line(v,417.0,y-9.0,655.0,EDGE)
+        txt(v,417.0,y,107.0,providers[i],13.0,SUB)
+        bold(v,535.0,y,160.0,models[i],13.0,INK)
+        box(v,705.0,y+6.0,warm[i].to_f64()/30.0,7.0,if i==3 { TEAL } else { 0x99abbcu64 },3.0)
+        code(v,878.0,y,97.0,"${warm[i]} ms",TEAL)
+        code(v,990.0,y,82.0,"${cold[i]} ms",SUB)
+    }
+    txt(v,417.0,593.0,640.0,"These timings come from MODELS.md. Different machines and tools affect latency.",13.0,SUB)
+    txt(v,417.0,621.0,640.0,"RealTalk passes a proposed batch to the same policy and execution path.",13.0,SUB)
+}
+
+fn dashboard(mut sh: Shell,s: Session,draft: Binding) needs { Mac, UI } {
+    if sh.page is .Some(previous) { UI.remove(previous) }
+    sh.hits=[]
+    let v=panel(sh.canvas,rect(0.0,0.0,WIDTH,HEIGHT),0xf4f7f8,0.0)
+    sh.page=.Some(v)
+    box(v,0.0,0.0,390.0,HEIGHT,PAPER,0.0)
+    box(v,389.0,0.0,1.0,HEIGHT,EDGE,0.0)
+    box(v,26.0,24.0,34.0,34.0,DARK,9.0)
+    label(v,26.0,24.0,34.0,"↘",22.0,SEA,0.4,true)
+    bold(v,71.0,24.0,170.0,"BUA Dive",23.0,INK)
+    code(v,278.0,33.0,90.0,"LOVE  /  01",TEAL)
+    bold(v,26.0,76.0,148.0,"Task",14.0,INK)
+    button(mut sh,v,188.0,70.0,84.0,26.0,"sample","Sample",CLOUD,INK)
+    button(mut sh,v,279.0,70.0,85.0,26.0,"mic",if s.speech.len()>0 { "Mic off" } else { "Dictate" },if s.speech.len()>0 { 0xffe1e4u64 } else { CLOUD },INK)
+    box(v,26.0,105.0,338.0,42.0,CLOUD,8.0)
+    let review=s.job.status=="Review"
+    button(mut sh,v,26.0,157.0,152.0,36.0,"run",if active(s.job) { "Steer  ↵" } else { "Run  ↵" },TEAL,PAPER)
+    button(mut sh,v,185.0,157.0,84.0,36.0,"pause",if s.job.paused { "Resume" } else { "Pause" },CLOUD,INK)
+    button(mut sh,v,276.0,157.0,88.0,36.0,"stop","■  Stop",0xffeeee,RED)
+    bold(v,26.0,208.0,338.0,if !s.words.is_empty() { s.words.clone() } else { s.notice.clone() },13.0,if s.job.status=="Rejected" || s.job.status=="Stopped" { RED } else { TEAL })
+    if s.job.status=="Observe" {
+        button(mut sh,v,26.0,235.0,338.0,31.0,"share","Review labels before sending",0xffe8ca,0x874500)
+    } else if review {
+        button(mut sh,v,26.0,235.0,338.0,31.0,"approve","Inspect & approve one action",0xffe8ca,0x874500)
+    } else {
+        txt(v,26.0,237.0,338.0,if s.binding.provider=="Local" { "Local rules   ·   no network" } else { "Run sends task text to the selected provider." },12.0,SUB)
+    }
+    line(v,26.0,278.0,338.0,EDGE)
+    bold(v,26.0,291.0,199.0,"Planner",16.0,INK)
+    code(v,256.0,295.0,111.0,"REV   ${s.generation}",TEAL)
+    for i in 0..8u64 {
+        let x=26.0+(i%3).to_f64()*115.0
+        let y=322.0+(i/3).to_f64()*30.0
+        let sel=draft.provider==PROVIDERS[i]
+        button(mut sh,v,x,y,108.0,25.0,"provider$i",PROVIDERS[i],if sel { DARK } else { CLOUD },if sel { SEA } else { INK })
+    }
+    button(mut sh,v,256.0,382.0,108.0,25.0,"undo","Rollback",0xe2f6f0,TEAL)
+    box(v,26.0,420.0,338.0,42.0,CLOUD,8.0)
+    button(mut sh,v,26.0,474.0,164.0,32.0,"studio","Studio",if draft.target=="Studio" { DARK } else { CLOUD },if draft.target=="Studio" { SEA } else { INK })
+    button(mut sh,v,197.0,474.0,167.0,32.0,"mac","My Mac",if draft.target=="Mac" { DARK } else { CLOUD },if draft.target=="Mac" { SEA } else { INK })
+    button(mut sh,v,26.0,516.0,338.0,34.0,"swap","Validate & apply",TEAL,PAPER)
+    txt(v,26.0,561.0,338.0,"Active    ${s.binding.provider} / ${s.binding.target}    ·    ${s.binding.model}",12.0,TEAL)
+    line(v,26.0,593.0,338.0,EDGE)
+    button(mut sh,v,26.0,605.0,125.0,29.0,"load","Load .love",CLOUD,TEAL)
+    button(mut sh,v,158.0,605.0,95.0,29.0,"fast","Full speed",if s.policy.title=="Full" { DARK } else { CLOUD },if s.policy.title=="Full" { SEA } else { INK })
+    button(mut sh,v,259.0,605.0,105.0,29.0,"slow","Walkthrough",if s.policy.title=="Walkthrough" { DARK } else { CLOUD },if s.policy.title=="Walkthrough" { SEA } else { INK })
+    txt(v,26.0,642.0,215.0,"${s.policy.title}   ·   Esc stops",12.0,SUB)
+    button(mut sh,v,250.0,638.0,114.0,25.0,"revert","Undo speed",CLOUD,SUB)
+    bold(v,414.0,23.0,210.0,"Live system",24.0,INK)
+    box(v,579.0,36.0,8.0,8.0,if review { 0xf6a842u64 } else { 0x16b08cu64 },4.0)
+    bold(v,593.0,31.0,125.0,s.job.status,14.0,TEAL)
+    let tabs=["Flow","Trace","Models","Inside"]
+    for i in 0..4u64 {
+        button(mut sh,v,728.0+i.to_f64()*88.0,24.0,81.0,31.0,"tab$i",tabs[i],if s.tab==i { DARK } else { EDGE },if s.tab==i { WHITE } else { INK })
+    }
+    if s.tab==3 { inside(mut sh,v,s); return }
+    if s.tab==2 { compare(v,s); return }
+    if s.tab==1 { trace(mut sh,v,s,87.0,20); return }
+    graph(mut sh,v,s)
+    box(v,414.0,376.0,660.0,106.0,PAPER,11.0)
+    if s.view=="Follow" {
+        bold(v,432.0,389.0,300.0,if s.binding.target=="Studio" { "Studio   /   isolated controls" } else { "Mac   /   ${s.dest.name}" },14.0,INK)
+        code(v,806.0,390.0,252.0,"Plan ${pretty(s.last_plan)}   ·   Tool ${pretty(s.prior_us)}",TEAL)
+        if s.binding.target=="Studio" {
+            txt(v,432.0,421.0,219.0,"Query    ${s.world.field}",14.0,INK)
+            txt(v,432.0,447.0,219.0,"Submitted    ${s.world.submitted}",13.0,SUB)
+            drawing(v,s.world.drawing)
+            button(mut sh,v,760.0,422.0,88.0,34.0,"manualSubmit","Submit",CLOUD,INK)
+            button(mut sh,v,854.0,422.0,105.0,34.0,"manualTurbo",if s.world.turbo { "Turbo on" } else { "Turbo off" },if s.world.turbo { SEA } else { CLOUD },INK)
+            button(mut sh,v,965.0,422.0,91.0,34.0,"manualCount","+   ${s.world.count}",CLOUD,INK)
+        } else {
+            txt(v,432.0,420.0,610.0,s.xo.peek("view.last") ?? "Open an app first to bind input to its process.",13.0,INK)
+            txt(v,432.0,447.0,610.0,"Each action requires review. No screenshots are sent.",12.0,SUB)
+        }
+    } else {
+        bold(v,432.0,390.0,435.0,"${NODES[s.selected]}   /   xo.${PATHS[s.selected]}",14.0,INK)
+        button(mut sh,v,942.0,388.0,113.0,25.0,"follow","Follow live",CLOUD,TEAL)
+        if inspect_entry(s) is .Some(e) {
+            txt(v,432.0,420.0,491.0,"${e.event}    ${e.detail}",14.0,INK)
+            if e.target=="Studio" {
+                button(mut sh,v,942.0,418.0,113.0,25.0,"restore${e.id}","Restore state",CLOUD,TEAL)
+            }
+            code(v,432.0,449.0,620.0,"${stamp(e)}    #${e.id}   run ${e.run}   rev ${e.generation}    ${e.model}   /   ${e.target}",TEAL)
+        } else { txt(v,432.0,427.0,610.0,"No events yet for this stage.",13.0,SUB) }
+    }
+    trace(mut sh,v,s,498.0,5)
+}
+
+fn inspect_entry(s: Session) -> Option<Entry> {
+    if s.seen==0 { return last(s,s.selected) }
+    for e in s.log { if e.id==s.seen { return .Some(e.clone()) } }
+    .None
+}
+
+fn drawing(v: Obj,shape: str) needs { UI,Mac } {
+    if shape=="sun" || shape=="שמש" {
+        box(v,690.0,422.0,42.0,42.0,0xffb936,21.0)
+        box(v,699.0,430.0,10.0,10.0,0xffde85,5.0)
+    }
+    if shape=="house" || shape=="בית" {
+        box(v,682.0,433.0,48.0,32.0,0xf1c891,2.0)
+        box(v,718.0,418.0,6.0,14.0,0x934139,1.0)
+        for i in 0..10u64 {
+            let t=i.to_f64()
+            box(v,703.0-t*3.0,415.0+t*2.0,6.0+t*6.0,2.0,0xc44a40,0.0)
+        }
+        box(v,701.0,448.0,10.0,17.0,0x6a4135,1.0)
+        for x in [687.0f64,717.0] { box(v,x,440.0,8.0,8.0,0x37749c,1.0) }
+    }
+}

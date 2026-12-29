@@ -1,0 +1,182 @@
+namespace dive
+
+// All writes require a reviewed action. No arbitrary paths, script interpreter
+// or pasteboard reads. Input is bound to a running application's PID.
+extern service Desk {
+    @objc_class("NSWorkspace") fn cls() -> Obj
+    @objc("sharedWorkspace") fn shared(o: Obj) -> Obj
+    @objc("contentsOfDirectoryAtPath:error:") fn names(o: Obj,path: Obj,err: u64) -> Option<Obj>
+    @objc("runningApplications") fn apps(o: Obj) -> Obj
+    @objc("count") fn count(o: Obj) -> u64
+    @objc("objectAtIndex:") fn at(o: Obj, i: u64) -> Obj
+    @objc("localizedName") fn name(o: Obj) -> Option<Obj>
+    @objc("processIdentifier") fn pid(o: Obj) -> i32
+    @objc("activationPolicy") fn policy(o: Obj) -> i64
+    @objc("activateWithOptions:") fn focus(o: Obj, opt: u64) -> bool
+    @objc_class("NSURL") fn urls() -> Obj
+    @objc("URLWithString:") fn url(o: Obj, strValue: Obj) -> Option<Obj>
+    @objc("openURL:") fn openURL(o: Obj, url: Obj) -> bool
+    @objc("openFile:") fn openFile(o: Obj, path: Obj) -> bool
+    @objc("launchApplication:") fn openApp(o: Obj, name: Obj) -> bool
+    @objc("stringByAddingPercentEncodingWithAllowedCharacters:") fn encode(o: Obj, allowed: Obj) -> Option<Obj>
+    @objc_class("NSCharacterSet") fn chars() -> Obj
+    @objc("alphanumericCharacterSet") fn letters(o: Obj) -> Obj
+    fn trusted() -> bool = "AXIsProcessTrusted"
+    fn application(pid: i32) -> Obj = "AXUIElementCreateApplication"
+    fn copyAttr(obj: Obj, attr: Obj, mut value: u64) -> i32 = "AXUIElementCopyAttributeValue"
+    fn limit(obj: Obj, t: f32) -> i32 = "AXUIElementSetMessagingTimeout"
+    fn press(obj: Obj, action: Obj) -> i32 = "AXUIElementPerformAction"
+    fn release(o: Obj) = "CFRelease"
+    fn typeOf(o: Obj) -> u64 = "CFGetTypeID"
+    fn stringId() -> u64 = "CFStringGetTypeID"
+    fn arrayId() -> u64 = "CFArrayGetTypeID"
+    fn key(source: u64, code: u16, down: bool) -> Option<Obj> = "CGEventCreateKeyboardEvent"
+    fn wheel(source: u64, units: u32, axes: u32, ...lines: i32) -> Option<Obj> = "CGEventCreateScrollWheelEvent"
+    fn post(pid: i32, event: Obj) = "CGEventPostToPid"
+    fn unicode(event: Obj, n: u64, @ptr chars: [u16]) = "CGEventKeyboardSetUnicodeString"
+    @objc("length") fn length(o: Obj) -> u64
+    @objc("getCharacters:range:") fn getChars(o: Obj, @ptr mut chars: [u16], move span: Span)
+}
+@repr(C) @derive(Copy)
+struct Span { start: u64, length: u64 }
+
+fn workspace() -> Obj needs { Desk } { Desk.shared(Desk.cls()) }
+fn running(name: str) -> Option<Obj> needs { Desk, Mac } {
+    let apps = Desk.apps(workspace())
+    for i in 0..Desk.count(apps) {
+        let app = Desk.at(apps,i)
+        if Desk.policy(app) == 0 && Desk.name(app) is .Some(n) && unpack(n) == name { return .Some(app) }
+    }
+    .None
+}
+fn list_apps() -> str needs { Desk, Mac } {
+    let apps = Desk.apps(workspace())
+    let names = ""
+    for i in 0..Desk.count(apps) {
+        let app = Desk.at(apps,i)
+        if Desk.policy(app) == 0 && Desk.name(app) is .Some(n) {
+            if !names.is_empty() { names.push(", ") }
+            names.push(unpack(n))
+        }
+    }
+    names
+}
+
+fn attr(o: Obj, key: str) -> Option<Obj> needs { Desk, Mac } {
+    let value = 0u64
+    if Desk.copyAttr(o,ns(key),mut value) != 0 || value == 0 { return .None }
+    .Some(Obj { raw: value })
+}
+fn ax_text(o: Obj, key: str) -> str needs { Desk, Mac } {
+    let .Some(a) = attr(o,key) else { return "" }
+    defer Desk.release(a)
+    if Desk.typeOf(a) == Desk.stringId() { unpack(a) } else { "" }
+}
+struct Scan { seen: u64 = 0, hits: u64 = 0, found: Option<Obj> = .None, labels: str = "", cutoff: u64 }
+fn scan(mut s: Scan, item: Obj, query: str, depth: u64) needs { Desk, Mac, UI, std.sys.Clock } {
+    if depth > 9 || s.seen >= 240 || std.sys.Clock.now() >= s.cutoff { return }
+    s.seen += 1
+    if ax_text(item,"AXRole") == "AXButton" {
+        let label = ax_text(item,"AXTitle")
+        if label.is_empty() { label = ax_text(item,"AXDescription") }
+        if !label.is_empty() {
+            if s.labels.len + label.len < 1024 { s.labels.push("  $label") }
+            if label == query {
+                s.hits += 1
+                if s.hits == 1 { s.found = .Some(UI.hold(item)) }
+            }
+        }
+    }
+    let .Some(kids) = attr(item,"AXChildren") else { return }
+    defer Desk.release(kids)
+    if Desk.typeOf(kids) != Desk.arrayId() { return }
+    for i in 0..Desk.count(kids) {
+        if s.seen >= 240 || std.sys.Clock.now() >= s.cutoff { break }
+        scan(mut s,Desk.at(kids,i),query,depth+1)
+    }
+}
+struct MacState { name: str = "", pid: i32 = 0 }
+fn os_action(mut dest: MacState, a: Action) -> str needs { Desk, Mac, UI, IO, std.sys.Clock } {
+    if !desktop(a) { return "Blocked · invalid tool" }
+    if a.tool == "list_apps" { return list_apps() }
+    if a.tool == "list_files" {
+        let path=ns("${unpack(IO.home())}/Downloads")
+        let .Some(items)=Desk.names(IO.manager(IO.files()),path,0) else { return "Blocked · cannot list Downloads" }
+        let text="Downloads"
+        let n=0u64
+        for i in 0..Desk.count(items) {
+            let name=unpack(Desk.at(items,i))
+            if name.starts_with(".") { continue }
+            if n>=16 || text.len+name.len>1000 { text.push(" …"); break }
+            text.push("  ${q(name)}")
+            n+=1
+        }
+        return text
+    }
+    if a.tool == "done" { return "Done ${a.arg}" }
+    if a.tool == "wait" { return "Wait complete" }
+    if a.tool == "open_app" {
+        let name = app_name(a.arg)
+        if !Desk.openApp(workspace(),ns(name)) { return "Blocked · cannot open $name" }
+        dest.name = name.clone()
+        dest.pid = 0
+        if running(name) is .Some(app) { dest.pid = Desk.pid(app); return "Observed $name · PID ${dest.pid}" }
+        return "Launch accepted · waiting for $name"
+    }
+    if a.tool == "open_folder" {
+        if Desk.openFile(workspace(),ns("${unpack(IO.home())}/Downloads")) { return "Finder accepted Downloads" }
+        return "Blocked · Downloads unavailable"
+    }
+    if a.tool == "open_url" || a.tool == "search" {
+        let address = a.arg.clone()
+        if a.tool == "search" {
+            let .Some(query) = Desk.encode(ns(a.arg),Desk.letters(Desk.chars())) else { return "Blocked · invalid query" }
+            address = "https://www.google.com/search?q=${unpack(query)}"
+        }
+        if Desk.url(Desk.urls(),ns(address)) is .Some(url) && Desk.openURL(workspace(),url) { return "URL accepted by macOS" }
+        return "Blocked · rejected URL"
+    }
+    if !Desk.trusted() { return "Blocked · allow Accessibility in System Settings" }
+    let .Some(app) = running(dest.name) else { return "Blocked · use open <app> first" }
+    if dest.pid == 0 || Desk.pid(app) != dest.pid { return "Blocked · target changed, reopen it" }
+    let pid = dest.pid
+    if a.tool == "inspect_ui" || a.tool == "click" {
+        let root = Desk.application(pid)
+        defer Desk.release(root)
+        let _ = Desk.limit(root,0.05)
+        let .Some(win) = attr(root,"AXFocusedWindow") else { return "Blocked · no focused window" }
+        defer Desk.release(win)
+        let s = Scan {cutoff:std.sys.Clock.now()+160000000}
+        scan(mut s,win,a.arg,0)
+        if a.tool == "inspect_ui" { return "${s.seen} controls · buttons${s.labels}" }
+        let .Some(button) = s.found else { return "Blocked · button not found" }
+        defer Desk.release(button)
+        if s.hits != 1 || s.seen >= 240 || std.sys.Clock.now() >= s.cutoff { return "Blocked · ambiguous or incomplete scan" }
+        if Desk.press(button,ns("AXPress")) == 0 { return "AXPress accepted · ${a.arg}" }
+        return "Blocked · button unavailable"
+    }
+    if a.tool == "scroll" {
+        let .Some(wheel) = Desk.wheel(0,1,1,if a.arg == "up" { 5 } else { -5 }) else { return "Blocked · no wheel" }
+        defer Desk.release(wheel)
+        Desk.post(pid,wheel)
+        return "Scroll posted to ${dest.name}"
+    }
+    if a.tool != "key" && a.tool != "type_text" { return "Blocked · no handler" }
+    let code: u16 = if a.tool == "type_text" { 0 } else if a.arg == "tab" { 48 } else { 36 }
+    let .Some(down) = Desk.key(0,code,true) else { return "Blocked · key unavailable" }
+    defer Desk.release(down)
+    let .Some(up) = Desk.key(0,code,false) else { return "Blocked · key unavailable" }
+    defer Desk.release(up)
+    if a.tool == "type_text" {
+        let text = ns(a.arg)
+        let n = Desk.length(text)
+        if n > 256 { return "Blocked · maximum 256 characters" }
+        let chars: [u16;256] = [0;256]
+        Desk.getChars(text,mut chars,Span {start:0,length:n})
+        Desk.unicode(down,n,chars)
+        Desk.unicode(up,n,chars)
+    }
+    Desk.post(pid,down)
+    Desk.post(pid,up)
+    "Input posted to ${dest.name} · PID $pid"
+}

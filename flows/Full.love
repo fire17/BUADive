@@ -1,0 +1,8 @@
+system Full
+input action = 0
+process Scheduler
+  service pacing on action
+    emit delay = 0
+test action 0 -> delay 0
+test action 1 -> delay 0
+test action 2 -> delay 0

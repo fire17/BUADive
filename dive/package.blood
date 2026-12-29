@@ -1,0 +1,11 @@
+Package {
+    name: "dive"
+    entry: "dive.main"
+    src: "."
+    deps: [Dep { name: "love" }, Dep { name: "flow", allow_ffi: true }]
+    caps: [.Stdio, .Env, .Clock, .Fs, .Process]
+    ffi: Ffi {
+        symbols: ["*"]
+        macos: Link { frameworks: ["AppKit", "Foundation", "ApplicationServices", "QuartzCore", "AVFoundation"] }
+    }
+}

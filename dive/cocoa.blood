@@ -1,0 +1,168 @@
+namespace dive
+
+@repr(transparent) @derive(Copy, Eq)
+struct Obj { priv raw: u64 }
+extern service Mac {
+    @objc_class("NSString") fn strings() -> Obj
+    @objc("alloc") fn alloc(o: Obj) -> Obj
+    @objc("initWithBytes:length:encoding:") fn string(o: Obj, s: [u8], enc: u64) -> Obj
+    @objc("autorelease") fn auto(o: Obj) -> Obj
+    @objc("getCString:maxLength:encoding:") fn utf(o: Obj, mut buf: [u8], enc: u64) -> bool
+    fn pool() -> u64 = "objc_autoreleasePoolPush"
+    fn drain(p: u64) = "objc_autoreleasePoolPop"
+}
+fn ns(s: str) -> Obj needs { Mac } {
+    Mac.auto(Mac.string(Mac.alloc(Mac.strings()), s, 4))
+}
+fn unpack(o: Obj) -> str needs { Mac } {
+    let buf: [u8; 8192] = [0; 8192]
+    if !Mac.utf(o, mut buf, 4) { return "" }
+    let i = 0u64
+    while i < buf.len && buf[i] != 0 { i += 1 }
+    std.text.from_utf8_lossy(buf[0..i])
+}
+
+@repr(C) @derive(Copy)
+struct Rect { x: f64, y: f64, w: f64, h: f64 }
+@repr(C) @derive(Copy)
+struct Point { x: f64, y: f64 }
+
+extern service UI {
+    @objc_class("NSApplication") fn app() -> Obj
+    @objc("sharedApplication") fn shared(c: Obj) -> Obj
+    @objc("setActivationPolicy:") fn policy(o: Obj, policy: i64) -> bool
+    @objc("finishLaunching") fn finish(o: Obj)
+    @objc("activateIgnoringOtherApps:") fn activate(o: Obj, yes: bool)
+    @objc_class("NSWindow") fn windows() -> Obj
+    @objc("initWithContentRect:styleMask:backing:defer:") fn window(o: Obj, move r: Rect, mask: u64, backing: u64, late: bool) -> Obj
+    @objc("contentView") fn content(o: Obj) -> Obj
+    @objc("center") fn center(o: Obj)
+    @objc("makeKeyAndOrderFront:") fn show(o: Obj, sender: u64)
+    @objc("makeFirstResponder:") fn focus(o: Obj, field: Obj) -> bool
+    @objc("setTitle:") fn title(o: Obj, title: Obj)
+    @objc("setReleasedWhenClosed:") fn releaseClose(o: Obj, b: bool)
+    @objc("isVisible") fn visible(o: Obj) -> bool
+    @objc("isMiniaturized") fn mini(o: Obj) -> bool
+    @objc("windowNumber") fn number(o: Obj) -> i64
+    @objc_class("NSView") fn views() -> Obj
+    @objc_class("NSTextField") fn labels() -> Obj
+    @objc("initWithFrame:") fn frame(o: Obj, move r: Rect) -> Obj
+    @objc("addSubview:") fn add(o: Obj, v: Obj)
+    @objc("removeFromSuperview") fn remove(o: Obj)
+    @objc("setWantsLayer:") fn layers(o: Obj, b: bool)
+    @objc("layer") fn layer(o: Obj) -> Obj
+    @objc("setCornerRadius:") fn round(o: Obj, r: f64)
+    @objc_class("NSColor") fn colors() -> Obj
+    @objc("colorWithSRGBRed:green:blue:alpha:") fn rgb(o: Obj, r: f64, g: f64, b: f64, a: f64) -> Obj
+    @objc("CGColor") fn cg(o: Obj) -> Obj
+    @objc("setBackgroundColor:") fn background(o: Obj, c: Obj)
+    @objc("setBorderColor:") fn edge(o: Obj, c: Obj)
+    @objc("setBorderWidth:") fn border(o: Obj, w: f64)
+    @objc_class("NSFont") fn fonts() -> Obj
+    @objc("systemFontOfSize:weight:") fn font(o: Obj, size: f64, weight: f64) -> Obj
+    @objc("monospacedSystemFontOfSize:weight:") fn mono(o: Obj, size: f64, weight: f64) -> Obj
+    @objc("labelWithString:") fn label(o: Obj, s: Obj) -> Obj
+    @objc("setFrame:") fn setFrame(o: Obj, move r: Rect)
+    @objc("setFont:") fn setFont(o: Obj, f: Obj)
+    @objc("setTextColor:") fn ink(o: Obj, c: Obj)
+    @objc("setAlignment:") fn align(o: Obj, v: i64)
+    @objc("setStringValue:") fn set(o: Obj, v: Obj)
+    @objc("stringValue") fn get(o: Obj) -> Obj
+    @objc("setPlaceholderString:") fn placeholder(o: Obj, v: Obj)
+    @objc("setBezeled:") fn bezel(o: Obj, b: bool)
+    @objc("setDrawsBackground:") fn fill(o: Obj, b: bool)
+    @objc("setLineBreakMode:") fn clip(o: Obj, mode: u64)
+    @objc("setUsesSingleLineMode:") fn single(o: Obj, b: bool)
+    @objc("setFocusRingType:") fn focusRing(o: Obj, mode: u64)
+    @objc_class("NSDate") fn dates() -> Obj
+    @objc("dateWithTimeIntervalSinceNow:") fn after(o: Obj, sec: f64) -> Obj
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") fn event(o: Obj, mask: u64, date: Obj, mode: Obj, dequeue: bool) -> Option<Obj>
+    @objc("sendEvent:") fn send(o: Obj, e: Obj)
+    @objc("updateWindows") fn update(o: Obj)
+    @objc("type") fn kind(o: Obj) -> u64
+    @objc("locationInWindow") fn point(o: Obj) -> Point
+    @objc("keyCode") fn key(o: Obj) -> u16
+    @objc("modifierFlags") fn modifiers(o: Obj) -> u64
+    @objc("firstResponder") fn responder(o: Obj) -> Obj
+    @objc("paste:") fn paste(o: Obj, s: u64)
+    @objc("copy:") fn copy(o: Obj, s: u64)
+    @objc("selectAll:") fn all(o: Obj, s: u64)
+    @objc("currentEditor") fn editor(o: Obj) -> Option<Obj>
+    @objc("displayIfNeeded") fn display(o: Obj)
+    @objc_class("NSScreen") fn screens() -> Obj
+    @objc("mainScreen") fn screen(o: Obj) -> Obj
+    @objc("visibleFrame") fn visibleFrame(o: Obj) -> Rect
+    @objc("setBoundsSize:") fn bounds(o: Obj, move size: Point)
+    @objc("convertPoint:fromView:") fn convert(o: Obj, move p: Point, src: u64) -> Point
+    @objc_class("NSPasteboard") fn boards() -> Obj
+    @objc("generalPasteboard") fn clipboard(o: Obj) -> Obj
+    @objc("clearContents") fn clear(o: Obj) -> i64
+    @objc("setString:forType:") fn store(o: Obj, text: Obj, kind: Obj) -> bool
+    @objc("new") fn create(o: Obj) -> Obj
+    @objc("release") fn release(o: Obj)
+    @objc("retain") fn hold(o: Obj) -> Obj
+}
+
+const WIDTH: f64 = 1100.0
+const HEIGHT: f64 = 680.0
+fn rect(x: f64,y: f64,w: f64,h: f64) -> Rect { Rect { x, y: HEIGHT-y-h, w, h } }
+fn color(c: u64) -> Obj needs { UI } {
+    UI.rgb(UI.colors(), (c / 65536).to_f64()/255.0, ((c/256)%256).to_f64()/255.0, (c%256).to_f64()/255.0, 1.0)
+}
+fn panel(parent: Obj,r: Rect,fill: u64,radius: f64) -> Obj needs { UI, Mac } {
+    let v = Mac.auto(UI.frame(Mac.alloc(UI.views()),r))
+    UI.layers(v,true)
+    UI.background(UI.layer(v),UI.cg(color(fill)))
+    UI.round(UI.layer(v),radius)
+    UI.add(parent,v)
+    v
+}
+fn box(v: Obj,x: f64,y: f64,w: f64,h: f64,c: u64,r: f64) needs { UI, Mac } {
+    let _ = panel(v,rect(x,y,w,h),c,r)
+}
+fn label(v: Obj, x: f64, y: f64, w: f64, s: str, size: f64, c: u64, weight: f64, center: bool) needs { UI, Mac } {
+    let o = UI.label(UI.labels(), ns(s))
+    UI.setFont(o, if weight < -0.5 { UI.mono(UI.fonts(),size,0.1) } else { UI.font(UI.fonts(),size,weight) })
+    UI.ink(o,color(c))
+    UI.single(o,true)
+    UI.clip(o,4)
+    UI.setFrame(o,rect(x,y,w,size*1.5+2.0))
+    if center { UI.align(o,1) }
+    UI.add(v,o)
+}
+fn field(parent: Obj, x: f64, y: f64, w: f64, hint: str) -> Obj needs { UI, Mac } {
+    let o = Mac.auto(UI.frame(Mac.alloc(UI.labels()),rect(x,y,w,23.0)))
+    UI.bezel(o,false)
+    UI.fill(o,false)
+    UI.single(o,true)
+    UI.focusRing(o,1)
+    UI.ink(o,color(0x122338))
+    UI.setFont(o, UI.font(UI.fonts(),15.0,0.0))
+    UI.placeholder(o,ns(hint))
+    UI.add(parent,o)
+    o
+}
+struct Hit { r: Rect, id: str }
+struct Shell { canvas: Obj, hits: Vec<Hit> = [], app: Obj, window: Obj, root: Obj, input: Obj, model: Obj, page: Option<Obj> = .None }
+fn launch() -> Shell needs { Mac, UI } {
+    let app = UI.shared(UI.app())
+    let _ = UI.policy(app,0)
+    UI.finish(app)
+    let size = UI.visibleFrame(UI.screen(UI.screens()))
+    let scale = 1.0
+    if size.w < WIDTH { scale = size.w/WIDTH }
+    if size.h-32.0 < HEIGHT*scale { scale = (size.h-32.0)/HEIGHT }
+    let window = UI.window(Mac.alloc(UI.windows()),Rect { x: 0.0,y: 0.0,w: WIDTH*scale,h: HEIGHT*scale },7,2,false)
+    UI.releaseClose(window,false)
+    UI.title(window,ns("BUA Dive    /    Love"))
+    UI.center(window)
+    let root = UI.content(window)
+    UI.bounds(root,Point {x: WIDTH,y: HEIGHT})
+    let canvas = panel(root,rect(0.0,0.0,WIDTH,HEIGHT),0xf3f5f6,0.0)
+    let input = field(root,42.0,115.0,321.0,"Type a task or use Dictation")
+    let model = field(root,42.0,432.0,323.0,"Model identifier")
+    UI.show(window,0)
+    UI.activate(app,true)
+    let _ = UI.focus(window,root)
+    Shell { canvas,app,window,root,input,model }
+}

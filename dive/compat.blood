@@ -1,0 +1,79 @@
+namespace dive
+
+// Same goal and four-control inventory as buadive-providers/tests/latency.rs.
+// These IDs are local to this fixture and cannot address a Mac window.
+const ORIGINAL_TASK: str = "Type 'BUADive' into the edit box, click Submit Query, toggle Enable Turbo, and click Increment Counter, then call done."
+const INVENTORY: str = "e2 edit \"\" @(180,95) [val]\ne3 btn \"Submit Query\" @(350,95) [inv]\ne4 check \"Enable Turbo\" (unchecked) @(120,145) [tog]\ne5 btn \"Increment Counter\" @(310,145) [inv]"
+const RULES: str = "You plan actions for a Windows UI Automation renderer. Output one JSON object only. No external tools or shell. Batch independent actions in order:\n{\"thought\":\"short plan\",\"steps\":[{\"tool\":\"click\",\"args\":{\"id\":\"e1\"}}]}\nAvailable tools: type_text {id,text,clear,press_enter}, click {id}, toggle {id}, done {summary}."
+
+@derive(std.Json)
+struct PlannedStep { tool: str, args: std.json.Value }
+@derive(std.Json)
+struct Decision { steps: Vec<PlannedStep> }
+
+fn fixture_input() -> str { "$RULES\nGOAL: $ORIGINAL_TASK\nUI:\n$INVENTORY" }
+
+fn fixture_profile(b: Binding) -> str {
+    let model=q(b.model)
+    let system=q("You are the BUA Dive planner. For each numbered request, even if repeated, pass exactly one complete ordered plan to propose with the current request_id. Use the original tool names, args objects and exact IDs in the supplied UI. Do not act. Never answer before calling propose. Omit thought. Do not ask for confirmation.")
+    "{\"v\":1,\"name\":\"BUA Dive Love\",\"memory\":\"none\",\"languages\":[\"he\",\"en\"],\"model\":$model,\"effort\":\"low\",\"persona\":$system,\"tools\":[{\"name\":\"propose\",\"description\":\"Return a complete BUA Dive batch for validation only\",\"parameters\":{\"type\":\"object\",\"properties\":{\"request_id\":{\"type\":\"integer\"},\"steps\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"tool\":{\"type\":\"string\",\"enum\":[\"type_text\",\"click\",\"toggle\",\"done\"]},\"args\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"},\"clear\":{\"type\":\"boolean\"},\"press_enter\":{\"type\":\"boolean\"},\"summary\":{\"type\":\"string\"}}}},\"required\":[\"tool\",\"args\"]}}},\"required\":[\"request_id\",\"steps\"]}}]}"
+}
+
+// Translate only a complete, ordered, correctly grounded batch. A partial
+// response never grants permission to execute its valid prefix.
+fn from_fixture(body: str) -> Option<Plan> {
+    let d=std.json.decode<Decision>(body) ?? return .None
+    if d.steps.len()!=5 { return .None }
+    let names=["type_text","click","toggle","click","done"]
+    let ids=["e2","e3","e4","e5",""]
+    for i in 0..5u64 {
+        let a=d.steps[i]
+        if !(a.args is .Object) { return .None }
+        if a.tool!=names[i] || string(a.args,"id")!=ids[i] { return .None }
+        if std.json.encode(member(a.args,"press_enter"))=="true" { return .None }
+    }
+    let typed=string(d.steps[0].args,"text")
+    if typed!="BUADive" { return .None }
+    .Some(Plan {steps:[action("type_text",typed),action("submit",""),action("toggle",""),action("increment",""),action("done","")]})
+}
+
+fn upstream_check(dir: str) needs { Mac, UI, IO, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, love.Error } {
+    let b=Binding {provider:"RealTalk",model:REALTIME}
+    let xo=bus(b)?
+    let t=std.sys.Clock.now()
+    let .Some(c)=ask(b,fixture_input(),dir) else { assert false; return }
+    defer cleanup(c)
+    let start=t
+    let n=0u64
+    let passed=0u64
+    while std.sys.Clock.now()-t<45000000000 {
+        if c.phase==14 {
+            start=std.sys.Clock.now()
+            assert rt_turn(mut c,fixture_input())
+        }
+        let r=poll_answer(mut c,b)
+        if r=="ready" {
+            let ms=(std.sys.Clock.now()-start)/1000000
+            n+=1
+            let p=from_fixture(c.answer)
+            std.sys.Stdio.write_out("$n  $ms ms  ${c.answer}\n")?
+            if p is .Some(plan) {
+                deliver(mut xo,plan)?
+                assert xo.peek("gate.verdict")==.Some("Studio")
+                let w=World {}
+                for a in plan.steps {
+                    let old=w.clone()
+                    let obs=perform(mut w,a)
+                    report(mut xo,obs)?
+                    assert verify(old,w,a)
+                }
+                assert w.submitted=="BUADive" && w.turbo && w.count==1
+                passed+=1
+            }
+            if n==3 { break }
+        } else if !r.is_empty() { std.sys.Stdio.write_out("$r\n")?; break }
+        std.sys.Clock.sleep(std.time.millis(6))
+    }
+    std.sys.Stdio.write_out("$passed/3 original plans conformed and executed in Studio\n")?
+    assert passed==3
+}

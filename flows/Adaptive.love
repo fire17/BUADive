@@ -1,0 +1,12 @@
+system Adaptive
+# request action Slow down launches so I can interrupt them. Keep ordinary controls fast.
+input action = 0
+# purpose pacing Class 0 is a control, 1 is navigation and 2 is observation. Output milliseconds.
+process Scheduler
+  service pacing on action
+    let launch = value == 1
+    let observe = value == 2
+    emit delay = 80 + launch * 720 + observe * 170
+test action 0 -> delay 80
+test action 1 -> delay 800
+test action 2 -> delay 250

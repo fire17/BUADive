@@ -1,0 +1,96 @@
+# What ran, what changed and what was measured
+
+## Original configuration
+
+The reference is [AliSharjeell/BUADive at 27cbdc7](https://github.com/AliSharjeell/BUADive/tree/27cbdc7308e19c7efa09ddf970c5524a9607c167). Both [the default configuration](https://github.com/AliSharjeell/BUADive/blob/27cbdc7308e19c7efa09ddf970c5524a9607c167/crates/buadive-core/src/config.rs#L754-L763) and [the recording instructions](https://github.com/AliSharjeell/BUADive/blob/27cbdc7308e19c7efa09ddf970c5524a9607c167/DEMO.md) select **Antigravity / gemini-helium / Low**. The recording script stages Paint, Blender, Excalidraw, YouTube, Google Docs, WhatsApp Web, Krillion and Chess.com. That script describes intended actions. The author's per-call logs are unavailable.
+
+The [published Windows examples](https://github.com/AliSharjeell/BUADive/blob/27cbdc7308e19c7efa09ddf970c5524a9607c167/README.md#benchmarks) give more direct evidence.
+
+| Recorded task | Published mechanism | Elapsed |
+| --- | --- | ---: |
+| Windows Calculator | Two model turns, clear and enter arithmetic, verify a UI Automation diff | 11.7 s cold ACP |
+| Change course during a YouTube request | Chromium UI Automation wake-up and three turns | 16.6 s |
+| Notepad | `open_app` → `wait` → `type_text` and UIA event verification | 21.8 s |
+| Read desktop state | `list_apps`, `list_files`, 480p PrintWindow capture and Gemini Helium Low vision | 24.1 s |
+| Local scroll, Downloads or URL | No model call | 12 / 60 / 507 ms |
+
+The [voice setup](https://github.com/AliSharjeell/BUADive/blob/27cbdc7308e19c7efa09ddf970c5524a9607c167/README.md) lists local Cohere Transcribe 2 Nano Q4_K_M and Silero VAD. Options include Moonshine Medium, GigaAM v4, Qwen3-ASR, Whisper Small Urdu and Parakeet Ultra. An older benchmark reports a Moonshine Q8_0 load test. The recording instructions do not identify the speech model in the actual recording.
+
+### Published Windows 11 comparison
+
+[Upstream MODELS.md](https://github.com/AliSharjeell/BUADive/blob/27cbdc7308e19c7efa09ddf970c5524a9607c167/MODELS.md) reports Low effort for the same goal. Warm measures planning on an active provider. Cold includes CLI startup, UI discovery and Windows execution. All times are milliseconds.
+
+| Provider | Model | Warm | Cold |
+| --- | --- | ---: | ---: |
+| OpenCode | `opencode/deepseek-v4.1-flash-free` | 2,108 | 6,516 |
+| Codex | `gpt-6.1-terra` | 2,475 | 7,293 |
+| Codex | `gpt-6-luna` | 3,063 | 8,206 |
+| Antigravity | `gemini-helium` | 3,469 | 9,099 |
+| Codex | `gpt-6.2-sol` | 3,650 | 7,858 |
+| Codex | `gpt-6.3-astra` | 3,930 | 7,337 |
+| Antigravity | `gemini-4-neon` | 4,451 | 8,359 |
+
+## Replacement contract
+
+The new default is **RealTalk 1.18 / gpt-realtime-2.1 / low**. RealTalk handles its own login. Voice input and action planning are separate. Normal RealTalk conversation uses `gpt-4o-mini-transcribe` for input transcription in the inspected setup. The app's Dictate mode uses the engine's dedicated `gpt-live-transcribe` path. No personal profile or key is bundled.
+
+The [fixture](../dive/compat.blood) keeps the goal, UI inventory and tool names in the [original latency test](https://github.com/AliSharjeell/BUADive/blob/27cbdc7308e19c7efa09ddf970c5524a9607c167/crates/buadive-providers/tests/latency.rs). The provider protocol changes from ACP to RealTalk's v1 JSON lines. The adapter supplies the task in a numbered request, asks for a single `propose` call and omits the optional thought field. It matches request and tool identities, acknowledges receipt with `executed=false` and validates the batch before dispatch. Text-only replies fail. Ordinary requests use a smaller `tool` / `arg` schema. A separate gate checks allowed actions per target.
+
+| Step | Required binding | Verified result in Studio |
+| --- | --- | --- |
+| `type_text` | `e2` with `BUADive`, no Enter | Query contains BUADive |
+| `click` | `e3` Submit Query | Submitted value is BUADive |
+| `toggle` | `e4` Enable Turbo | On from an unchecked start |
+| `click` | `e5` Increment Counter | Count is one from zero |
+| `done` | No control ID | Batch completes |
+
+[Three recorded proposals](upstream-plans.txt) conformed and executed in fresh Studio worlds. First plan **3,914 ms**, then **2,525 ms** and **2,842 ms** on the same connection. [A second series with the packaged executable](packaged-plans.txt) passed another three runs at **3,471 ms**, **1,512 ms** and **1,320 ms**. Across both series all six plans passed. The four warm measurements have a median of 2,018.5 ms.
+
+The first timer starts before engine startup. Later timers begin when a new typed request is sent after the previous reply completes. Timers end when a complete proposal arrives, before Studio execution. These observations use a different OS, transport and validation path from the Windows tests. They cannot establish a speed advantage over Gemini. There was no new Helium run.
+
+RealTalk's silent text adapter uses the 1.18 file-input facility with an empty audio source and separate session directories. It leaves the actual model connection enabled. It checks the engine version before activating talk mode. Compatible, completed sessions are reusable for a short period with a 30-second cutoff measured from the last request. The app closes a worker on cancellation or binding change. A synthetic Hebrew recording yielded ten transcript events and the final phrase `פתח את המחשבון בבקשה`. English and Hebrew typed requests both produced `open_app Calculator`. No physical microphone or desktop writes were exercised.
+
+### Where the replacement needed an adapter
+
+In the [two-turn check](feedback.txt), RealTalk predicted a click on `7` in the same batch as the inspection request. The adapter checked the whole plan, cut the batch at `inspect_ui` and discarded the speculative click. A synthetic observation then supplied three digit labels and a plus button. The second live response selected exactly `Seven [7]` in **787 ms**. This checks how the model consumes an observation, with no real Calculator input. On a Mac, a separate review is required before forwarding labels, and another review precedes each tool action. The AX executor resolves the button again at execution time.
+
+### Provider choices
+
+| Selection | Adapter | Evidence on this machine |
+| --- | --- | --- |
+| RealTalk | `realtalk engine --profile` | Connected planning and file-fed dictation |
+| Local | In-process grammar and XO | Unit, integration and UI checks |
+| Ollama | `127.0.0.1:11434/api/generate` | Connected calculator planning with `qwen3:0.6b` |
+| Antigravity | `agy acp`, model selector `gemini-helium-low` | Implemented, unverified live |
+| OpenCode | `opencode acp` | Implemented, unverified live |
+| Codex | `codex exec` in read-only mode | Implemented, unverified live |
+| Claude | `claude -p` with tools disabled | Implemented, unverified live |
+| LM Studio | `127.0.0.1:1234/v1/chat/completions` | Implemented, set the loaded model ID |
+
+## Reproduce the service checks
+
+Use the executable built in the [quick start](../README.md). These checks opt in to provider calls and may consume quota. The RealTalk checks require its authenticated CLI v1.18 on the host. The planner looks in common binary directories including `~/.local/bin` and `/opt/homebrew/bin`.
+
+| Option | Scope |
+| --- | --- |
+| `--original` | Three live proposals and five-step Studio validation |
+| `--feedback` | Two live planning turns over synthetic button observations, no desktop dispatch |
+| `--rt` or `--rt "פתח את המחשבון"` | Plan opening Calculator without launching it |
+| `--warm` | Three compact-schema Studio proposals for a different task typing Love |
+| `--live-sample` | Run the upstream sample once in the GUI |
+| `--tour` | Run the sample, show Inside and Trace, change to Local, execute a second task, roll back, close |
+| `--voice-check FILE` | Transcribe a supplied raw mono signed 16-bit 24 kHz PCM sample, up to 1 MB |
+| `--ollama` | Plan opening Calculator using local Ollama |
+
+## Local performance
+
+[Seven paired trials](paired.txt) on an Apple M3 Max, macOS 14.4. Each pair alternated the order of the two implementations. The comparison isolates BGRA conversion, luma, edges and tile differences from [upstream cv_watch.rs](https://github.com/AliSharjeell/BUADive/blob/27cbdc7308e19c7efa09ddf970c5524a9607c167/crates/buadive-cursor/src/cv_watch.rs) and [Love vision.blood](../dive/vision.blood). The reference used the original numerical bodies, omitting OS capture and adapting error construction to run standalone with Rust 1.93.1, `-C opt-level=3 -C target-cpu=native`. Love used `lovec build --release` with reusable fixed buffers. The Rust reference allocates frame planes.
+
+| Median over seven runs | Rust | Love |
+| --- | ---: | ---: |
+| p50 time per frame plus diff | 9,019 ns | 5,580 ns |
+| p95 time per frame plus diff | 10,579 ns | 7,436 ns |
+
+The median p50 fell by **38.1%** for this component. [A second seven-pair series using the packaged executable](packaged-performance.txt) measured 14,841 ns versus 9,136 ns p50, a **38.4%** reduction. Absolute times varied with system load. The packaged Studio microbenchmark had a median p50 of 6,791 ns. All 28 aggregate digests matched at `2678139778421435230`. The digest checks a summary and does not prove pixel-for-pixel equivalence. Screen capture, rendering, network calls and end-to-end automation are excluded.
+
+[Benchmark implementation](../dive/checks.blood) and `--bench` use 96×54 BGRA, initialized with `(i*31+i/7)%256` using integer division. Keep the original frame as baseline. In each of 21 groups of 500 frames invert one byte at `((group*500+frame)*137)%20736` on the evolving input. Add the dirty mask, changed tile count and each of global, edge and peak MAD multiplied by 100 and truncated. Drop the first group for timing. Sort the other 20 per-frame averages and take entries 10 and 19. Studio's independent microbenchmark measures a local five-operation batch with 100 warmups followed by 10,000 samples. It excludes rendering, OS input and model calls.

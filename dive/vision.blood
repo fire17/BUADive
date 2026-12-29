@@ -1,0 +1,82 @@
+namespace dive
+
+// Same 96 x 54 Rec.601 and central difference kernel as upstream cv_watch.
+// Store fixed-size planes in place and reuse the buffers across frames.
+struct Frame { luma: [u8;5184] = [0;5184], edges: [u8;5184] = [0;5184] }
+@derive(Copy,Eq)
+struct Delta { dirty: u64 = 0, count: u64 = 0, total: u64 = 0, edge: u64 = 0, peak: u64 = 0 }
+
+@inline(always)
+fn distance(a: u8,b: u8) -> u64 {
+    if a>=b { (a-b).to_u64() } else { (b-a).to_u64() }
+}
+fn frame(mut out: Frame, pixels: [u8;20736]) {
+    for i in 0..5184u64 {
+        let b = pixels[i*4].to_u32()
+        let g = pixels[i*4+1].to_u32()
+        let r = pixels[i*4+2].to_u32()
+        out.luma[i] = ((77*r+150*g+29*b)/256).to_u8()
+    }
+    for y in 1..53u64 {
+        for x in 1..95u64 {
+            let i=y*96+x
+            let dx=distance(out.luma[i+1],out.luma[i-1])
+            let dy=distance(out.luma[i+96],out.luma[i-96])
+            out.edges[i]=((dx+dy)/2).to_u8()
+        }
+    }
+}
+
+fn difference(a: Frame,b: Frame) -> Delta {
+    let d=Delta {}
+    for tile in 0..48u64 {
+        let left=(tile%8)*12+(tile/8)*864
+        let l=0u64
+        let e=0u64
+        for y in 0..9u64 {
+            let first=left+y*96
+            for x in 0..12u64 {
+                let i=first+x
+                l+=distance(a.luma[i],b.luma[i])
+                e+=distance(a.edges[i],b.edges[i])
+            }
+        }
+        d.total+=l
+        d.edge+=e
+        if l>d.peak { d.peak=l }
+        if l>=756 || e>=972 {
+            d.count+=1
+            d.dirty=d.dirty | (1u64 << tile)
+        }
+    }
+    d
+}
+fn changed(d: Delta) -> bool { d.count>=2 || d.total>=16589 || d.edge>=20736 || d.peak>=1512 }
+fn settled(d: Delta) -> bool { d.count==0 && d.total<9332 && d.edge<11405 }
+
+extern service Pixels {
+    @objc("bitmapImageRepForCachingDisplayInRect:") fn bitmap(o: Obj,move r: Rect) -> Option<Obj>
+    @objc("cacheDisplayInRect:toBitmapImageRep:") fn cache(o: Obj,move r: Rect,rep: Obj)
+    @objc("CGImage") fn image(o: Obj) -> Option<Obj>
+    fn space() -> Obj = "CGColorSpaceCreateDeviceRGB"
+    fn context(@ptr mut data: [u8],w: u64,h: u64,bits: u64,row: u64,space: Obj,info: u32) -> Option<Obj> = "CGBitmapContextCreate"
+    fn draw(ctx: Obj,move rect: Rect,image: Obj) = "CGContextDrawImage"
+    fn close(ctx: Obj) = "CGContextRelease"
+    fn free(space: Obj) = "CGColorSpaceRelease"
+}
+
+// Capture the isolated Studio controls only. No screen recording is required.
+fn sample(sh: Shell,mut out: Frame) -> bool needs { Pixels,UI } {
+    let r=rect(421.0,411.0,645.0,61.0)
+    let .Some(rep)=Pixels.bitmap(sh.canvas,r) else { return false }
+    Pixels.cache(sh.canvas,r,rep)
+    let .Some(image)=Pixels.image(rep) else { return false }
+    let space=Pixels.space()
+    defer Pixels.free(space)
+    let buf: [u8;20736]=[0;20736]
+    let .Some(ctx)=Pixels.context(mut buf,96,54,8,384,space,0x2002) else { return false }
+    Pixels.draw(ctx,Rect{x:0.0,y:0.0,w:96.0,h:54.0},image)
+    Pixels.close(ctx)
+    frame(mut out,buf)
+    true
+}

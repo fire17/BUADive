@@ -1,0 +1,154 @@
+namespace dive
+
+test "repeated submissions are different events and do not lose the effect" {
+    let xo=bus(Binding {})?
+    request(mut xo,SAMPLE)?
+    let first=xo.revision()
+    request(mut xo,SAMPLE)?
+    assert xo.revision()>first
+    assert xo.peek("gate.verdict")==.Some("Studio")
+    report(mut xo,"ok")?
+    let one=xo.peek("view.cause")
+    report(mut xo,"ok")?
+    assert xo.peek("view.cause")!=one
+}
+
+test "incompatible plan never reaches the executor" {
+    let xo=bus(Binding {})?
+    request(mut xo,"increment; unknown")?
+    assert xo.peek("gate.verdict")==.Some("reject")
+    assert xo.peek("plan.accepted")==.Some("")
+    assert !permits(route("open https://foo@example.com"),"Mac")
+    assert !permits(route("open /tmp/evil"),"Mac")
+    assert !permits(route("wait 10001"),"Mac")
+    assert !permits(route("type a\nb"),"Mac")
+    assert !permits(route(""),"Studio")
+}
+
+test "rebinding the same live graph changes only subsequent requests" {
+    let xo=bus(Binding {})?
+    request(mut xo,"increment")?
+    assert xo.peek("gate.verdict")==.Some("Studio")
+    report(mut xo,"kept")?
+    wire(mut xo,Binding {provider:"RealTalk",model:REALTIME,target:"Mac"})?
+    request(mut xo,"פתח מחשבון")?
+    assert xo.peek("planner.request")==.Some("פתח מחשבון")
+    assert xo.peek("gate.verdict")==.Some("pending")
+    deliver(mut xo,route("increment"))?
+    assert xo.peek("gate.verdict")==.Some("reject")
+    deliver(mut xo,route("open Calculator"))?
+    assert xo.peek("gate.verdict")==.Some("Mac")
+    assert xo.peek("view.last")==.Some("kept")
+    wire(mut xo,Binding {})?
+    request(mut xo,"increment")?
+    assert xo.peek("gate.verdict")==.Some("Studio")
+}
+
+test "rehearsal checks actual controls and catches bad state" {
+    assert qualify(Binding {})?
+    assert !qualify(Binding {target:"unknown"})?
+    assert !qualify(Binding {model:""})?
+    assert !verify(World {},World {},action("increment",""))
+    let w=World {}
+    for a in route("type Love; click Submit Query; click Enable Turbo; click Increment Counter; done").steps {
+        let pre=w.clone()
+        let _=perform(mut w,a)
+        assert verify(pre,w,a)
+    }
+    assert w.submitted=="Love" && w.turbo && w.count==1
+}
+
+test "tool proposal normalization is confined to exact labels" {
+    let plan = parse_reply("{\"steps\":[{\"tool\":\"toggle\",\"arg\":\"Enable Turbo\"},{\"tool\":\"increment\",\"arg\":\"Increment Counter\"}]}")
+    assert plan==route("toggle; increment")
+    assert parse_reply("I did it").steps.len()==0
+    assert parse_reply("{\"steps\":[").steps.len()==0
+    assert parse_reply(q("not a plan")).steps.len()==0
+    assert parse_reply(std.json.encode(route(SAMPLE)))==route(SAMPLE)
+    assert command("פתח מחשבון")==command("open Calculator")
+    assert command("הקלד שלום")==action("type_text","שלום")
+}
+
+test "missed, unsafe or mocked scheduler changes never pass" {
+    let raw="system Fast\ninput action = 0\nprocess Clock\nservice pacing on action\nemit delay = value * 4\ntest action 0 -> delay 0\ntest action 1 -> delay 4\ntest action 2 -> delay 8"
+    let .Some(b)=stage_flow(raw) else { assert false; return }
+    assert b.delay[2]==8
+    assert stage_flow(raw.replace("delay 8","delay 7")) is .None
+    assert stage_flow(raw.replace("service pacing","mock pacing")) is .None
+    assert stage_flow(raw.replace("value * 4","value / 0")) is .None
+    assert stage_flow(raw.replace("action 2","action 1")) is .None
+    assert stage_flow(raw.replace("value * 4","4000")) is .None
+}
+
+test "96x54 luma, edge and tile boundaries" {
+    let pixels: [u8;20736]=[0;20736]
+    let a=Frame {}
+    let b=Frame {}
+    frame(mut a,pixels)
+    assert settled(difference(a,a))
+    for y in 0..9u64 {
+        for x in 0..12u64 { pixels[(y*96+x)*4+2]=255 }
+    }
+    frame(mut b,pixels)
+    assert b.luma[0]==76 && b.edges[0]==0 && b.edges[107]==38
+    let d=difference(a,b)
+    assert changed(d) && d.count==1 && d.dirty==1 && d.peak==8208
+    assert !settled(d)
+}
+
+test "model and adapter share a single contract" {
+    let v=decoded(rt_profile(Binding {model:REALTIME}))
+    assert string(v,"effort")=="low"
+    assert string(v,"model")==REALTIME
+    assert string(v,"memory")=="none"
+    let tool=member(v,"tools").at(0) ?? std.json.Value.Null
+    assert string(tool,"name")=="propose"
+    assert member(member(member(tool,"parameters"),"properties"),"request_id") is .Object
+}
+
+test "original grounding refuses crossed targets, missing nodes and a second send" {
+    let raw="{\"steps\":[{\"tool\":\"type_text\",\"args\":{\"id\":\"e2\",\"text\":\"BUADive\"}},{\"tool\":\"click\",\"args\":{\"id\":\"e3\"}},{\"tool\":\"toggle\",\"args\":{\"id\":\"e4\"}},{\"tool\":\"click\",\"args\":{\"id\":\"e5\"}},{\"tool\":\"done\",\"args\":{}}]}"
+    assert from_fixture(raw)==.Some(route("type BUADive; submit; toggle; increment; done"))
+    assert from_fixture(raw.replace("e3","e4")) is .None
+    assert from_fixture(raw.replace("e5","e9")) is .None
+    assert from_fixture(raw.replace("\"e2\"","\"e2\",\"press_enter\":true")) is .None
+    assert from_fixture("{\"steps\":[]}") is .None
+}
+
+test "tile thresholds stay faithful to upstream on both sides of the boundary" {
+    assert !changed(Delta {count:1,total:16588,edge:20735,peak:1511})
+    assert changed(Delta {count:2})
+    assert changed(Delta {edge:20736})
+    assert changed(Delta {peak:1512})
+    assert settled(Delta {total:9331,edge:11404})
+    assert !settled(Delta {total:9332})
+    assert !settled(Delta {edge:11405})
+}
+
+test "only a last AX inspection may continue within the approved context" {
+    let b=Binding {target:"Mac",provider:"RealTalk",model:REALTIME}
+    let j=Agenda {target:"Mac",origin:REALTIME,plan:route("open Calculator; read"),at:2,goal:"Click seven",status:"Observe"}
+    let text="21 controls · buttons  Seven  Eight"
+    assert can_continue(b,j,text)
+    assert !can_continue(b,j,"Blocked · no focused window")
+    assert !can_continue(Binding {},j,text)
+    assert observation(j,MacState {name:"Calculator"},text).contains("Seven")
+    j.at=1
+    assert !can_continue(b,j,text)
+    j.at=2
+    j.round=3
+    assert !can_continue(b,j,text)
+    assert permits(route("list_files Downloads"),"Mac")
+    assert !permits(route("list_files /"),"Mac")
+    assert !permits(route("list_files Downloads"),"Studio")
+}
+
+test "predictions after inspection cannot execute before a fresh turn" {
+    let b=Binding {provider:"RealTalk",model:REALTIME,target:"Mac"}
+    let p=route("open Calculator; read; click Seven; done")
+    assert grounded(b,p,0)==route("open Calculator; read")
+    assert grounded(b,route("open Calculator; click Seven"),0)==route("open Calculator; read")
+    assert grounded(b,route("click Seven; done"),1)==route("click Seven; done")
+    assert grounded(Binding {target:"Mac"},p,0)==p
+    assert !permits(grounded(b,route("read; invalid"),0),"Mac")
+}

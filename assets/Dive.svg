@@ -1,0 +1,19 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2=".7" y2="1">
+      <stop stop-color="#243e55"/><stop offset="1" stop-color="#0d1926"/>
+    </linearGradient>
+    <linearGradient id="mint" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#b4ffdd"/><stop offset="1" stop-color="#44e0b9"/>
+    </linearGradient>
+  </defs>
+  <rect width="836" height="836" x="94" y="99" rx="191" fill="#030d1b" opacity=".22"/>
+  <rect width="832" height="832" x="96" y="96" rx="188" fill="url(#night)" stroke="#425e70" stroke-width="4"/>
+  <g stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M287 292 L718 723 M717 375 V723 H369" stroke="#061320" stroke-width="92" transform="translate(0 14)" opacity=".5"/>
+    <path d="M287 292 L718 723 M717 375 V723 H369" stroke="url(#mint)" stroke-width="92"/>
+    <path d="M287 292 L390 395" stroke="#16293c" stroke-width="128"/>
+    <circle cx="289" cy="293" r="55" stroke="#b2ffdd" stroke-width="34"/>
+    <path d="M388 393 L488 493" stroke="#8bffd5" stroke-width="92"/>
+  </g>
+</svg>

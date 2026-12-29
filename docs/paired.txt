@@ -1,0 +1,21 @@
+Rust digest 2678139778421435230, p50 7690 ns, p95 8753 ns per frame + diff
+Studio 10100 batches, p50 3875 ns, p95 4125 ns
+Vision digest 2678139778421435230, p50 5528 ns, p95 7231 ns per frame + diff
+Studio 10100 batches, p50 5125 ns, p95 5417 ns
+Vision digest 2678139778421435230, p50 6451 ns, p95 8989 ns per frame + diff
+Rust digest 2678139778421435230, p50 12494 ns, p95 15690 ns per frame + diff
+Rust digest 2678139778421435230, p50 10443 ns, p95 13264 ns per frame + diff
+Studio 10100 batches, p50 5042 ns, p95 5875 ns
+Vision digest 2678139778421435230, p50 6428 ns, p95 8139 ns per frame + diff
+Studio 10100 batches, p50 4958 ns, p95 5208 ns
+Vision digest 2678139778421435230, p50 5580 ns, p95 7257 ns per frame + diff
+Rust digest 2678139778421435230, p50 9003 ns, p95 10579 ns per frame + diff
+Rust digest 2678139778421435230, p50 8172 ns, p95 10462 ns per frame + diff
+Studio 10100 batches, p50 4334 ns, p95 4583 ns
+Vision digest 2678139778421435230, p50 5528 ns, p95 6698 ns per frame + diff
+Studio 10100 batches, p50 4333 ns, p95 4500 ns
+Vision digest 2678139778421435230, p50 5549 ns, p95 7478 ns per frame + diff
+Rust digest 2678139778421435230, p50 9068 ns, p95 10364 ns per frame + diff
+Rust digest 2678139778421435230, p50 9019 ns, p95 10669 ns per frame + diff
+Studio 10100 batches, p50 3917 ns, p95 4458 ns
+Vision digest 2678139778421435230, p50 5602 ns, p95 7436 ns per frame + diff
