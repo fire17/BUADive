@@ -24,7 +24,7 @@ Use `Use mini` to try `gpt-realtime-2.1-mini`. `Use RealTalk` switches to an ins
 | Show activity | תראה לי מה קורה | Open the independent Activity window. ⌘I toggles it |
 | Check access | בדוק נגישות | Check this running process locally |
 | Open Accessibility | פתח נגישות | Open macOS settings for control of other apps |
-| Find contact Dana | חפש את דנה | Match names locally in WhatsApp |
+| Find contact Dana | חפש את דנה | Open a unique WhatsApp chat and verify the header |
 | Send Dana saying Hello | שלח לדנה הודעה שלום | Preview a message in Dive |
 | Send now | שלח עכשיו | Commit the current reviewed preview |
 | Start the demo | תפעיל דמו | Create a project in Downloads and review generated artwork with the active model |
@@ -70,7 +70,7 @@ Opening an application is local. Additional exact application names are resolved
 
 To control fields, enable **BUA Dive Love** in System Settings → Privacy & Security → Accessibility. Finder-launched apps have their own permissions. Use `Check access` to check the running process. A blocked contact lookup shows **Open Accessibility**. Dive checks again automatically while waiting. A newly requested lookup can resume for two minutes. Writes and sends are never replayed on a permission change. If the switch is on but Dive is denied, verify that the current copy is listed. Changing the app’s signing identity can require a new grant.
 
-Try `Open WhatsApp` and then `Find contact Dana`. With no target bound, a new message request such as `Send a message to Dana saying Hello` defaults to a WhatsApp preview. A named channel takes precedence. Or enter `Send Dana saying Hello`. The app can select the native Chats tab when WhatsApp opens on a different tab. It waits for the chat list to load, checks visible names first and can attempt in-app search. Choose a number when there are several results. The draft stays inside Dive for review. `Send now` requires a current preview in that process. It selects the exact row, checks the header, verifies the text, presses Send once and checks that the composer cleared. A cleared composer indicates submission only. No delivery receipt is inferred. Unreadable controls, expired previews, conflicting drafts or duplicate names stop the operation. `Cancel` clears the preview. Live sending has not been tested.
+Try `Open WhatsApp` and then `Find contact Dana`. With no target bound, a new message request such as `Send a message to Dana saying Hello` defaults to a WhatsApp preview. A named channel takes precedence. Or enter `Send Dana saying Hello`. The app can select the native Chats tab when WhatsApp opens on a different tab. It waits for the chat list to load, checks visible names first and can attempt in-app search. Choose a number when there are several results. Dive selects the matching row immediately and checks the chat header before it reports success. This can mark unread messages as read in WhatsApp. A single word after lookup becomes a local draft. For a longer phrase, use `Send her I’m on my way` or `שלח לו אני בדרך`. The draft stays inside Dive for review. `Send now` requires a current preview in that process. Dive rechecks the open conversation, verifies the text, presses Send once and checks that the composer cleared. A changed chat stops the action. A cleared composer indicates submission only. No delivery receipt is inferred. Unreadable controls, expired previews, conflicting drafts or duplicate names stop the operation. `Cancel` clears the preview. Live sending has not been tested.
 
 ### Local troubleshooting
 

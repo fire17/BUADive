@@ -109,7 +109,7 @@ fn diagnostic_event(name:str) -> str {
         "Observation shared"|"Frame approved"|"Reading main display"|"Captured locally"|
         "Select a window"|"Brief"|"Paint"|"Paint ready"|"Sculta"|"Sculta render"|"Visual review"|
         "Excalidraw"|"Afterglow"|"PDF written"|"Palette"|"Checking format"|"Game"|"Starting"|
-        "Access pending"|"Access granted"|"Access expired"|"Contact lookup"|"Review message"|"Choose contact"|"Position verified"|"OpenAI"|"RealTalk"|"Stockfish"|"Played"|"Game page"|"Board"|"Opponent"|
+        "Access pending"|"Access granted"|"Access expired"|"Contact lookup"|"Contact matched"|"Chat verified"|"Review message"|"Choose contact"|"Position verified"|"OpenAI"|"RealTalk"|"Stockfish"|"Played"|"Game page"|"Board"|"Opponent"|
         "Verified white"|"Martin"|"Scoreboard"|"Finished"|"Krillion"|"Score"|"Retry" => name.clone(),
         _=>if name.starts_with("Direct · ") { "Direct" } else if name.starts_with("Plan · ") { "Plan" }
             else if name.starts_with("OpenAI · ") {"OpenAI"} else if name.starts_with("RealTalk · ") { "RealTalk" } else if name.starts_with("Submitted ") { "Submitted" }
@@ -158,6 +158,10 @@ fn diagnostic_row(mut d:Diagnostics,e:Entry) -> DiagnosticLine {
         d.requested="WhatsApp"
         d.proposed="WhatsApp"
         d.tool="ui_matches"
+    } else if event=="Contact matched" || event=="Chat verified" {
+        phase=if event=="Chat verified" {"verified"} else {"matched"}
+        provider="Local"
+        model="Rules"
     } else if event=="Choose contact" || event=="Review message" {
         phase="review"
     } else if event=="Unclear confirmation" {

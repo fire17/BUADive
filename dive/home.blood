@@ -74,7 +74,7 @@ fn home_draw(mut h:Home,s:Session) needs {Mac,UI,IO} {
         else if error { "Stopped" } else if on && !ready { "Starting voice…" } else if ready { "Go ahead" } else if idle { "What can I do?" } else { "Ready" }
     label(v,17.0,162.0,386.0,title,if title.len>24 {19.0} else {26.0},INK,0.48,true)
     let detail=if access {"Allow BUA Dive Love in Accessibility"} else if idle { "Try “Open Calculator” or “Start demo”" } else if frame { "“Share frame” sends this to the model" }
-        else if !contact.is_empty() {if s.contact.step=="found" {"Say “Send” followed by your message"} else if s.contact.step=="choose" {"Say the number or type a full name"} else {"“Send now”  ·  “שלח עכשיו”  ·  Cancel"}}
+        else if !contact.is_empty() {if s.contact.step=="found" {"Say your message or type it here"} else if s.contact.step=="choose" {"Say the number or type a full name"} else {"“Send now”  ·  “שלח עכשיו”  ·  Cancel"}}
         else if check { review_target(s.job.plan.steps[s.job.at],s.dest) } else if s.job.status=="Ready" && s.show.step==22 { "Open Activity for the full observation" } else if s.job.status=="Observe" { "“Share labels” or “Cancel”" }
         else if s.game.active { s.game.last.clone() } else if busy && !s.show.busy { s.job.goal.clone() } else if s.show.busy { s.show.detail.clone() }
         else if s.job.status=="Ready" && s.show.step==11 { "Try “Open PDF” or “Open project”" }
@@ -82,7 +82,7 @@ fn home_draw(mut h:Home,s:Session) needs {Mac,UI,IO} {
         else if !s.notice.is_empty() { s.notice.clone() }
         else if on { "Say “Cancel” or “Actually, open Clock”" } else { "English and Hebrew" }
     label(v,15.0,208.0,390.0,detail,14.0,if error {RED} else {SUB},0.05,true)
-    let help=if speech_hold(s) || (on && s.words.starts_with("Repeat")) {s.words.clone()} else if access {if s.job.status=="Contact" {"Contact lookup resumes when access is ready"} else {"Checking automatically · Esc to cancel"}} else if !contact.is_empty() {"Only a preview in Dive"} else if check { "“Allow action” or “Cancel”" } else if frame { "“Cancel” keeps it private" }
+    let help=if speech_hold(s) || (on && s.words.starts_with("Repeat")) {s.words.clone()} else if access {if s.job.status=="Contact" {"Contact lookup resumes when access is ready"} else {"Checking automatically · Esc to cancel"}} else if !contact.is_empty() {if s.contact.step=="found" {"Verified in WhatsApp · Nothing sent"} else {"Only a preview in Dive"}} else if check { "“Allow action” or “Cancel”" } else if frame { "“Cancel” keeps it private" }
         else if s.watch.active {s.watch.summary.clone()} else if on && !s.words.is_empty() && s.words!="Listening · HE / EN" { s.words.clone() } else if on { if s.last_voice.is_empty() { "English  ·  עברית" } else { s.last_voice.clone() } } else if s.capture.enabled {"Online speech · Runs & audio saved locally"} else {"Online speech · Run recording off"}
     label(v,21.0,233.0,378.0,help,13.0,tint,0.20,true)
     }

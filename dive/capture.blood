@@ -76,6 +76,8 @@ fn review_row(mut r:RunStats,e:Entry)->bool {
     }
     if ev=="Direct" {let prefix="Direct · ";r.tool=diagnostic_tool(name[prefix.len..name.len].clone())}
     if ev=="Dispatch" {r.tool=diagnostic_tool(name)}
+    if ev=="Contact lookup" {r.tool="ui_matches"}
+    if ev=="Launch mismatch" || ev=="Proposed app" {r.tool="open_app"}
     if ev=="Connecting" || ev=="Warm session" {r.tool="planner"}
     if ev=="Mic off" || ev=="Audio recording" {r.tool="voice"}
     let prompt=ev=="Share review" || ev=="Needs approval" || ev=="Review message" || ev=="Choose contact" || ev=="Unclear confirmation"
@@ -99,7 +101,7 @@ fn review_row(mut r:RunStats,e:Entry)->bool {
         else if ev=="Speech final" {"transcript"} else if ev=="Speech ignored" {"ignored"}
         else if ev=="Typed" || ev=="Voice" || ev=="Request" {"input"} else {""}
     if !phase.is_empty() {
-        let reason=if failure {diagnostic_reason(e.detail)} else {"none"}
+        let reason=if ev=="Launch mismatch" {"launch_mismatch"} else if failure {diagnostic_reason(e.detail)} else {"none"}
         let record="${(e.time_us-r.epoch)/1000} $phase ${review_tool(r.tool)} $reason"
         if r.trace.len()>=96 {let _=r.trace.remove(0) ?? return false}
         r.trace.push(record)

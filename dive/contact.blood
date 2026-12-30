@@ -16,9 +16,9 @@ fn chat_app(dest:MacState,goal:str)->bool {
     if dest.name=="WhatsApp" {return true}
     if !dest.name.is_empty() {return false}
     // The only supported messenger for an unqualified new message is
-    // WhatsApp. Always show its name in the local preview before selection.
+    // WhatsApp. A message stays local until a separate send command.
     let ask=launch_trim(key,["please","בבקשה","אנא","can you","could you"],[])
-    for prefix in ["שלח הודעה ל","תשלח הודעה ל","שלח בבקשה הודעה ל","תשלח בבקשה הודעה ל","send a message to ","send message to ","send please a message to ","message "] {
+    for prefix in ["open chat with ","open the chat with ","go to the chat with ","פתח צ׳אט עם ","תפתח את השיחה עם ","שלח הודעה ל","תשלח הודעה ל","שלח בבקשה הודעה ל","תשלח בבקשה הודעה ל","send a message to ","send message to ","send please a message to ","message "] {
         if ask.starts_with(prefix) {return true}
     }
     false
@@ -61,7 +61,7 @@ fn contact_phrase(text:str) -> Option<Contact> {
             }
         }
     }
-    for start in ["find contact ","find a contact named ","find ","search for ","search ","חפש את ","תחפש את ","חפש ","תחפש ","מצא את "] {
+    for start in ["open chat with ","open the chat with ","go to the chat with ","go to chat with ","open conversation with ","פתח צ׳אט עם ","פתח צ'אט עם ","תפתח צ'אט עם ","פתח את השיחה עם ","תפתח את השיחה עם ","תיכנס לשיחה עם ","כנס לשיחה עם ","תיכנס לאיש הקשר של ","תיכנס לאיש קשר של ","תיכנס לאיש קשר ","תיכנס לצ׳אט של ","תיכנס לצ'אט של ","find contact ","find a contact named ","find ","search for ","search ","חפש את ","תחפש את ","חפש ","תחפש ","מצא את "] {
         if key.starts_with(start) {
             let value=clean_contact(raw[start.len..raw.len])
             if value.contains(" and ") || value.contains(" ואז ") || value.contains(" ושלח") {return .None}
@@ -136,10 +136,21 @@ fn contact_next(mut s:Session,step:str,delay:u64) needs {std.sys.Clock} {
 fn contact_choose(mut s:Session,name:str) needs {std.sys.Clock} {
     s.contact.name=name.clone()
     s.contact.choices=[]
+    s.notice="Opening chat · $name"
+    contact_next(mut s,"ui_select",0)
+    log(mut s,2,"Contact matched","One result selected · checking chat",now()-s.thinking)
+}
+fn contact_ready(mut s:Session) needs {std.sys.Clock} {
     s.contact.until=now()+90000000
-    s.contact.step=if s.contact.text.is_empty() {"found"} else {"preview"}
-    s.notice=if s.contact.text.is_empty() {"Contact found"} else {"Review message"}
-    log(mut s,2,"Review message","Local preview · nothing sent",0)
+    if s.contact.text.is_empty() {
+        s.contact.step="found"
+        s.notice="Chat open"
+        log(mut s,4,"Chat verified","WhatsApp header matches",now()-s.thinking)
+    } else {
+        s.contact.step="preview"
+        s.notice="Review message"
+        log(mut s,2,"Review message","Local draft · nothing sent",0)
+    }
 }
 fn contact_pick(names:Vec<str>,answer:str)->str {
     let key=phrase_key(answer)
@@ -168,20 +179,32 @@ fn contact_reply(mut s:Session,text:str)->bool needs {std.sys.Clock} {
         let name=contact_pick(s.contact.choices,text)
         if !name.is_empty() {contact_choose(mut s,name);return true}
     }
-    if s.contact.step=="found" {
-        for start in ["send ","message ","שלח ","תשלח ","כתוב "] {
-            if key.starts_with(start) && !send && text.len>start.len {
-                s.contact.text=text[start.len..text.len].trim()
-                let name=s.contact.name.clone()
-                contact_choose(mut s,name)
-                return true
+    if (s.contact.step=="found" || s.contact.step=="preview") && !send {
+        if contact_phrase(text) is .Some(_) || shortcut(text) is .Some(_) {return false}
+        let body=""
+        for start in ["send him ","send her ","send them ","tell him ","tell her ","message him ","message her ","תשלח לו ","תשלח לה ","שלח לו ","שלח לה ","כתוב לו ","כתוב לה ","תכתוב לו ","תכתוב לה ","send ","message ","שלח ","תשלח ","כתוב "] {
+            if key.starts_with(start) && text.len>start.len {
+                body=text[start.len..text.len].trim()
+                break
             }
+        }
+        // A single dictated word after a verified lookup is only a draft.
+        // It cannot compose, submit, or authorize a future send by itself.
+        if body.is_empty() && s.contact.step=="found" && !key.contains(" ") && intent(text)=="task" &&
+           command(text).tool=="unknown" && !gesture_allowed(gesture_command(text)) && !speech_permission(text) {
+            body=text.clone()
+        }
+        if ax_plain(body,1600) {
+            s.contact.text=body.clone()
+            contact_ready(mut s)
+            return true
         }
     }
     if send {
         if s.contact.step=="preview" && !s.contact.text.is_empty() && !s.contact.submitted {
             s.notice="Checking conversation"
-            contact_next(mut s,"ui_select",0)
+            // A changed conversation must never be silently reselected.
+            contact_next(mut s,"recheck",0)
             log(mut s,2,"Approved","ui_send",0)
         }
         return true
@@ -230,7 +253,7 @@ fn contact_advance(mut s:Session) needs {Desk,Mac,UI,IO,std.sys.Clock} {
                 let root=Desk.application(s.dest.pid)
                 defer Desk.release(root)
                 let _=Desk.limit(root,0.05)
-                if attr(root,"AXFocusedWindow") is .Some(win) {Desk.release(win);bound=true}
+                if attr(root,"AXFocusedWindow") is .Some(win) {Desk.release(win);bound=Desk.activeApp(app) || Desk.focus(app,0)}
             }
         }
         if !bound {
@@ -251,8 +274,8 @@ fn contact_advance(mut s:Session) needs {Desk,Mac,UI,IO,std.sys.Clock} {
     if s.contact.pid==0 {s.contact.pid=s.dest.pid}
     if s.dest.name!="WhatsApp" || s.dest.pid!=s.contact.pid || s.dest.pid<=0 {contact_stop(mut s,"Target changed");return}
     let searching=step=="visible" || step=="results"
-    let tool=if searching {"ui_matches"} else {step.clone()}
-    let arg=if step=="ui_chats" {"Chats"} else if searching || step=="ui_search" {s.contact.query.clone()} else if step=="ui_select" || step=="ui_verify" {s.contact.name.clone()} else {
+    let tool=if searching {"ui_matches"} else if step=="recheck" {"ui_verify"} else {step.clone()}
+    let arg=if step=="ui_chats" {"Chats"} else if searching || step=="ui_search" {s.contact.query.clone()} else if step=="ui_select" || tool=="ui_verify" {s.contact.name.clone()} else {
         std.json.encode(AxPost{target:s.contact.name.clone(),draft:s.contact.text.clone()})
     }
     let start=now()
@@ -285,6 +308,15 @@ fn contact_receipt(mut s:Session,step:str,result:str) needs {std.sys.Clock} {
         return
     }
     if result.starts_with("Blocked") {contact_stop(mut s,result);return}
+    if step=="recheck" && result!="OK · Conversation verified" {
+        contact_stop(mut s,"Chat changed or unverified · nothing sent")
+        return
+    }
+    if step=="ui_verify" && result=="OK · Conversation verified" {
+        log(mut s,4,"Verified","WhatsApp header matches the selected contact",now()-s.thinking)
+        contact_ready(mut s)
+        return
+    }
     if step=="ui_send" {
         // The send operation is never retried, including on an uncertain receipt.
         if result!="Pending · Send pressed, verify composer" {contact_stop(mut s,"Send unconfirmed. Check WhatsApp");return}
@@ -316,12 +348,12 @@ fn contact_receipt(mut s:Session,step:str,result:str) needs {std.sys.Clock} {
     let next=match step {
         "ui_search"=>"results",
         "ui_select"=>"ui_verify",
-        "ui_verify"=>"ui_compose",
+        "recheck"=>"ui_compose",
         "ui_compose"=>"ui_send",
         _=>""
     }
     if next.is_empty() {contact_stop(mut s,"Invalid contact step");return}
-    contact_next(mut s,next,if step=="ui_search" {420000} else {120000})
+    contact_next(mut s,next,if step=="ui_search" {420000} else if step=="ui_select" {50000} else {120000})
 }
 
 test "direct is the default and RealTalk is explicit" {
@@ -382,16 +414,19 @@ test "contact receipts require a preview, reject stale authorizations and never 
     contact_receipt(mut s,"ui_search","OK · Text verified")
     contact_receipt(mut s,"results","[\"Vera A\",\"Vera B\"]")
     assert s.contact.step=="choose" && contact_reply(mut s,"2")
-    assert s.contact.name=="Vera B" && s.contact.step=="preview"
+    assert s.contact.name=="Vera B" && s.contact.step=="ui_select"
+    assert contact_reply(mut s,"send now") && s.contact.step=="ui_select"
+    contact_receipt(mut s,"ui_select","OK · Selection requested")
+    assert s.contact.step=="ui_verify"
+    contact_receipt(mut s,"ui_verify","OK · Conversation verified")
+    assert s.contact.step=="preview"
     assert !contact_reply(mut s,"maybe send now")
     assert safe_batch(["two","send now"])==["two"]
     s.dest.pid=88
     assert contact_reply(mut s,"send now") && s.contact.step=="preview"
     s.dest.pid=99
-    assert contact_reply(mut s,"שלח עכשיו") && s.contact.step=="ui_select"
-    contact_receipt(mut s,"ui_select","OK · Row selected")
-    assert s.contact.step=="ui_verify"
-    contact_receipt(mut s,"ui_verify","OK · Conversation verified")
+    assert contact_reply(mut s,"שלח עכשיו") && s.contact.step=="recheck"
+    contact_receipt(mut s,"recheck","OK · Conversation verified")
     assert s.contact.step=="ui_compose"
     contact_receipt(mut s,"ui_compose","OK · Text verified")
     assert s.contact.step=="ui_send"
@@ -439,4 +474,52 @@ test "native contact plans accept bounded launch prefixes without accepting unre
     assert contact_plan(task,p) is .None
     p.steps[1]=action("key","return")
     assert contact_plan(task,p) is .None
+}
+
+test "verified chat survives Hebrew dictation and pronoun follow-ups without sending" {
+    provide {std.sys.Host} {
+        let s=begin("")?
+        s.dest=MacState{name:"WhatsApp",pid:91}
+        contact_begin(mut s,Contact{query:"Example",pid:91})
+        contact_result(mut s,["Example Person"])
+        assert s.contact.step=="ui_select" && s.contact.text.is_empty()
+        contact_receipt(mut s,"ui_select","OK · Selection requested")
+        contact_receipt(mut s,"ui_verify","Pending · Waiting for the requested header")
+        assert s.contact.step=="ui_verify"
+        contact_receipt(mut s,"ui_verify","OK · Conversation verified")
+        assert s.contact.step=="found" && !s.contact.submitted
+        assert contact_reply(mut s,"ניסיון")
+        assert s.contact.step=="preview" && s.contact.text=="ניסיון"
+        assert contact_reply(mut s,"שלח לו ניסיון.")
+        assert s.contact.name=="Example Person" && s.contact.text=="ניסיון." && !s.contact.submitted
+        assert contact_reply(mut s,"send her hello") && s.contact.text=="hello"
+        assert !contact_reply(mut s,"open Clock")
+        assert !contact_reply(mut s,"send Dana saying hi")
+        assert contact_reply(mut s,"send now") && s.contact.step=="recheck"
+        contact_receipt(mut s,"recheck","Pending · Waiting for the requested header")
+        assert s.job.status=="Stopped" && s.contact.text.is_empty()
+        let .Some(other)=contact_phrase("תיכנס לשיחה עם דנה.") else {assert false;return}
+        assert other.query=="דנה" && other.text.is_empty()
+    }
+}
+
+test "planner lookup and dictation remain distinct from chat approval" {
+    provide {std.sys.Host} {
+        let s=begin("")?
+        s.dest=MacState{name:"WhatsApp",pid:1234}
+        s.job=Agenda{status:"Planning",target:"Mac",goal:"תיכנס לאיש קשר של דנה"}
+        s.binding.target="Mac"
+        accept_proposal(mut s,"{\"steps\":[{\"tool\":\"contact_query\",\"arg\":\"דנה\"}]}")?
+        assert s.job.status=="Contact" && s.contact.query=="דנה"
+        s.contact.pid=1234
+        contact_result(mut s,["דנה"])
+        assert s.contact.step=="ui_select" && speech_context(s)==""
+        contact_receipt(mut s,"ui_select","OK · Selection requested")
+        contact_receipt(mut s,"ui_verify","OK · Conversation verified")
+        assert s.contact.step=="found" && speech_context(s)==""
+        assert contact_reply(mut s,"תשלח לה שלום")
+        assert !speech_context(s).is_empty() && s.contact.step=="preview" && s.contact.text=="שלום"
+        assert s.contact.name=="דנה" && !s.contact.submitted
+        for entry in s.log {assert entry.event!="ui_send" && entry.event!="ui_compose"}
+    }
 }
