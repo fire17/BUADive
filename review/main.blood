@@ -87,7 +87,7 @@ fn absent(path:str)->bool needs {std.sys.Fs} {
         std.sys.IoError{..}=>false
     }
 }
-fn diagnose(home:str,e:Evidence,file:str)->bool needs {std.sys.Fs,std.sys.Process} {
+fn diagnose(home:str,e:Evidence,file:str,mut timed:bool)->bool needs {std.sys.Fs,std.sys.Process} {
     let root="$home/Library/Application Support/BUA Dive Review/Source"
     for dir in [root.clone(),"$root/dive"] {
         let info=std.sys.Fs.lstat(dir) ?? return false
@@ -118,7 +118,7 @@ fn diagnose(home:str,e:Evidence,file:str)->bool needs {std.sys.Fs,std.sys.Proces
     std.sys.arg(mut cmd,file)
     std.sys.arg(mut cmd,prompt)
     let result=std.sys.Process.run_status(cmd) ?? return false
-    if result.timed_out {return false}
+    if result.timed_out {timed=true;return false}
     let .Code{code}=result.status else {return false}
     if code!=0 {return false}
     !regular(file,262144,true).trim().is_empty()
@@ -150,7 +150,8 @@ fn consume(home:str,base:str,name:str,queue:str) needs {std.sys.Fs,std.sys.Proce
     let done="$base/Reviewed/$name"
     let bad="$base/Failed/$name"
     let inbox="$base/$queue/$name"
-    if !digits(name,22) || (queue=="Inbox" && !absent("$base/Pending/$name")) || !absent(done) || !absent("$done.md") || !absent(bad) || !absent("$bad.tmp") {
+    let retry="$base/Retry/$name"
+    if !digits(name,22) || (queue=="Inbox" && (!absent("$base/Pending/$name") || !absent(retry))) || !absent(done) || !absent("$done.md") || !absent(bad) || !absent("$bad.tmp") {
         let _=std.sys.Fs.rename(inbox,"$base/Failed/rejected-${std.sys.Clock.now()}") ?? ()
         return
     }
@@ -164,8 +165,20 @@ fn consume(home:str,base:str,name:str,queue:str) needs {std.sys.Fs,std.sys.Proce
             let _=std.sys.Fs.rename(bad,"$base/Pending/$name") ?? ()
             return
         }
-        if !diagnose(home,e,"$bad.tmp") {return}
-        std.sys.Fs.rename("$bad.tmp","$done.md") ?? return
+        let temp=if queue=="Retry" {"$bad.retry"} else {"$bad.tmp"}
+        let timed=false
+        if !absent(temp) || !diagnose(home,e,temp,mut timed) {
+            // Only an empty timed-out attempt qualifies for one session retry.
+            if timed && queue=="Pending" && absent(retry) {
+                let info=std.sys.Fs.lstat(temp) ?? return
+                if info.kind==.File && info.nlink==1 && info.len==0 && absent("$done.timeout") {
+                    std.sys.Fs.rename(temp,"$done.timeout") ?? return
+                    let _=std.sys.Fs.rename(bad,retry) ?? ()
+                }
+            }
+            return
+        }
+        std.sys.Fs.rename(temp,"$done.md") ?? return
     }
     let _=std.sys.Fs.rename(bad,done) ?? ()
 }
@@ -201,10 +214,11 @@ pub fn main() {
         let home=std.sys.Env.var_non_empty("HOME") ?? return
         if !home.starts_with("/") {return}
         let base="$home/Library/Logs/BUA Dive Love"
-        for dir in [base.clone(),"$base/Inbox","$base/Pending","$base/Reviewed","$base/Failed"] {if !private_dir(dir) {return}}
+        for dir in [base.clone(),"$base/Inbox","$base/Pending","$base/Retry","$base/Reviewed","$base/Failed"] {if !private_dir(dir) {return}}
         let args=std.os.args()
         if args.len()==1 && args[0]=="--watch" {watch(home,base,"Inbox")}
         else if args.len()==1 && args[0]=="--review" {watch(home,base,"Pending")}
+        else if args.len()==1 && args[0]=="--retry" {watch(home,base,"Retry")}
         else if args.len()==0 {drain(home,base,"Inbox");drain(home,base,"Pending")}
     }
 }
