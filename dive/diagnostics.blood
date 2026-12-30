@@ -16,7 +16,7 @@ const DIAGNOSTIC_LIMIT:u64=1048576
 
 fn diagnostic_tool(v:str) -> str {
     match v {
-        "pointer_move"|"pointer_click"|"pointer_drag"|"shortcut"|"open_installed"|"open_app"|"open_url"|"open_folder"|"click"|"search"|"list_apps"|"list_files"|"new_document"|"calculate"|
+        "close_window"|"quit_app"|"pointer_move"|"pointer_click"|"pointer_drag"|"shortcut"|"open_installed"|"open_app"|"open_url"|"open_folder"|"click"|"search"|"list_apps"|"list_files"|"new_document"|"calculate"|
         "inspect_ui"|"key"|"type_text"|"wait"|"scroll"|"done"|"draw"|"toggle"|"increment"|
         "ui_tab"|"ui_chats"|"ui_map"|"ui_search"|"ui_matches"|"ui_select"|"ui_verify"|"ui_focus"|"ui_press"|
         "ui_compose"|"ui_send"|"ui_sent"|"clear"|"submit" => v.clone(),
@@ -101,7 +101,7 @@ fn diagnostic_reason(detail:str) -> str {
 }
 fn diagnostic_event(name:str) -> str {
     match name {
-        "Watch started"|"Watch changed"|"Watch stopped"|"Watch waiting"|"Watch ready"|"Recovery"|"Voice"|"Typed"|"Request"|"Proposed app"|"Proposed URL"|"Launch mismatch"|"Needs approval"|
+        "Audio recording"|"Speech final"|"Speech ignored"|"Watch started"|"Watch changed"|"Watch stopped"|"Watch waiting"|"Watch ready"|"Recovery"|"Voice"|"Typed"|"Request"|"Proposed app"|"Proposed URL"|"Launch mismatch"|"Needs approval"|
         "Unclear confirmation"|"Approved"|"Voice approval"|"Verified"|"macOS receipt"|"Listening"|"Mic off"|"Voice paused"|
         "Paused"|"Resumed"|"Cancelled"|"Stopped"|"Rejected"|"Partial"|"Complete"|"Ready"|"Provider"|
         "Validated"|"Warm session"|"Connecting"|"Binding changed"|"Swap rejected"|"XO online"|

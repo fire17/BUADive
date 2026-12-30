@@ -40,7 +40,17 @@ Use `Use mini` to try `gpt-realtime-2.1-mini`. `Use RealTalk` switches to an ins
 
 **Activity** holds the controls, provider selection, live events, Love paths and model comparison. Close it to keep working by voice or text. **Trace** keeps 240 recent events. **Inside** shows stored values. Events may contain private data.
 
-### Try the controls in 0.8
+### Run history and background review in 0.9
+
+Say or type `Close WhatsApp`, `תסגור וואטסאפ בבקשה` or `Close Clock`. Dive resolves a single running app, presses its own close button and checks that a window went away. `Quit Clock` asks macOS for a normal quit. Apps can leave a background process. Dive reports that distinction and never dismisses save dialogs. `Open Clock and go to Stopwatch` uses local navigation. Private label sharing, screenshots, uncertain targets and sending a message can still need user input.
+
+* The signed home app records a voice session from Start until Stop or exit. It also records completed keyboard tasks. `Show runs` opens `~/Library/Logs/BUA Dive Love/Runs`. Open a run’s `index.html` for elapsed times, actions, delays, errors and a local audio player. `events.jsonl` contains the detailed Activity events, including recognized commands, responses and potentially private control labels. It can include discarded speech. Screen video is off.
+* The direct microphone saves raw 24 kHz mono WAV, including pauses and conversations heard while listening. It stops saving audio at 64 MiB per recording, about 23 minutes. The optional RealTalk adapter supplies transcripts only. Each text file is limited to 16 MiB. Dive skips new recordings below 256 MiB free. A save error can mean an incomplete recording. These private files are local, unencrypted at the app level and retained until removed. They do not change the provider’s normal online transcription or planning. `Private mode` stops the mic and disables new run recordings until relaunch or `Record runs`. Redacted support logs continue.
+* On normal completion, Dive atomically publishes a receipt to `Inbox`. Two user LaunchAgents watch separate directories with kqueue. The first drains Inbox and queues anomalies in Pending. The second runs a single read-only, ephemeral Codex reviewer per flagged receipt. It uses the local CLI login and can consume model quota. Ordinary successful runs need no model review. The trigger is a failure, two or more review prompts or a wait of at least three seconds from input to first decision or dispatch. These heuristics can miss wrong outcomes and can flag intentional safeguards.
+* The review prompt contains counters, up to 96 validated timing, phase, tool and error records, and two source files from an installed snapshot. It excludes run recordings, user text, contact names and screen data. Codex also uses its normal CLI context. It writes a proposed diagnosis and suggested fix under `Reviewed/<id>.md`. `Show reviews` opens that folder. Review happens in a separate process. It cannot resume an existing conversation, execute suggestions or deploy changes. Failed contains in-progress claims and failed receipts. Match the numeric ID to Runs for local investigation. A crash during a run can leave partial files with no completion receipt.
+* The background services are a separate local installation, independent of Dive’s windows. See [watcher setup](review/README.md) for installation, health and removal.
+
+### Try the controls
 
 Click **Examples** or say `Show examples`. Pick a row to edit it in the command field. A draft you have already typed stays in place. Use `Next`, `Previous` or `Close examples` by voice. Commands in the list are independent. Run them one at a time.
 
@@ -66,7 +76,7 @@ Try `Open WhatsApp` and then `Find contact Dana`. With no target bound, a new me
 
 Open **Activity → Trace → Local diagnostics**, or run the executable with `--diagnose` to read the most recent transitions from the current and previous logs. The read-only command does not activate any provider or rotate the logs. The home app creates private local files in `~/Library/Logs/BUA Dive Love/`, rotated on launch and at 1 MiB. Check the requested app, proposed destination, receipt, elapsed time and error category for the failing step. A launch request is complete when the registered application process is observed.
 
-The diagnostic files omit free text, audio, URLs, screenshots, clipboard data, file names, and button labels. The in-memory Activity trace and manually exported trace can include actual content. The diagnostic files stay on the Mac.
+The two rotating support files omit free text, audio, URLs, screenshots, clipboard data, file names, and button labels. The in-memory Activity trace and manually exported trace can include actual content. The diagnostic files stay on the Mac.
 
 **Studio** is an isolated test target in Activity. Select Studio and Validate & apply, then Sample and Run. Try a provider change during a Studio task, then Rollback. Restore state replays the simulated Studio controls. It cannot undo physical changes to the Mac.
 

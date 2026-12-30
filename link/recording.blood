@@ -1,0 +1,80 @@
+namespace link
+
+// One file for the lifetime of an explicitly started direct microphone.
+// No separate mic, unbounded PCM queue or second transcription request.
+const VOICE_LIMIT:u64=67108864
+struct VoiceTape {
+    path:str=""
+    inode:u64=0
+    bytes:u64=0
+}
+
+// RIFF/WAVE PCM, mono, 24 kHz, 16-bit little endian. Commit data before
+// publishing its length. Stop may terminate this helper between frames.
+fn wave_header(n:u64)->[u8;44] {
+    let header:[u8;44]=[82,73,70,70,0,0,0,0,87,65,86,69,102,109,116,32,16,0,0,0,1,0,1,0,192,93,0,0,128,187,0,0,2,0,16,0,100,97,116,97,0,0,0,0]
+    let file_size=n+36
+    let data_size=n
+    for i in 0..4u64 {
+        header[4+i]=(file_size%256).to_u8()
+        header[40+i]=(data_size%256).to_u8()
+        file_size=file_size/256
+        data_size=data_size/256
+    }
+    header
+}
+fn voice_open(folder:str,stamp:u64)->VoiceTape needs {std.sys.Fs} fails {std.sys.IoError} {
+    if !folder.starts_with("/") || folder.contains("/../") || folder.ends_with("/..") || folder.ends_with("/") {return VoiceTape{}}
+    let dir=std.sys.Fs.lstat(folder)?
+    if dir.kind!=.Dir || (dir.mode & 63)!=0 {return VoiceTape{}}
+    let path="$folder/voice-$stamp.wav"
+    let fd=std.sys.Fs.open(path,.CreateNew)?
+    defer {let _=std.sys.Fs.close(move fd) ?? ()}
+    std.sys.set_file_mode(fd,384)?
+    let info=std.sys.Fs.stat_fd(fd)?
+    if info.inode==0 || info.kind!=.File || info.nlink!=1 || (info.mode & 63)!=0 {return VoiceTape{}}
+    if std.sys.Fs.write_at(fd,0,wave_header(0))?!=44 {return VoiceTape{}}
+    VoiceTape{path,inode:info.inode}
+}
+fn voice_frame(mut tape:VoiceTape,pcm:[u8])->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+    if tape.path.is_empty() || pcm.len!=1920 || tape.bytes+44+pcm.len>VOICE_LIMIT {return false}
+    let fd=std.sys.Fs.open(tape.path,.ReadWriteNoFollow)?
+    defer {let _=std.sys.Fs.close(move fd) ?? ()}
+    let info=std.sys.Fs.stat_fd(fd)?
+    if info.inode!=tape.inode || info.kind!=.File || info.nlink!=1 || (info.mode & 63)!=0 || info.len!=44+tape.bytes {return false}
+    if std.sys.Fs.write_at(fd,info.len,pcm)?!=pcm.len {return false}
+    if std.sys.Fs.write_at(fd,0,wave_header(tape.bytes+pcm.len))?!=44 {return false}
+    tape.bytes+=pcm.len
+    true
+}
+
+test "Recording is private, contains pre-gate PCM and remains playable at each stop boundary" {
+    provide {std.os.Libc,std.sys.SystemFs} {
+        let dir=std.os.temp_dir("/tmp","diveaudio")?
+        defer {let _=std.os.remove_all(dir) ?? ()}
+        assert voice_open("",0)?.path.is_empty()
+        let tape=voice_open(dir,7)?
+        assert !tape.path.is_empty()
+        assert (voice_open(dir,7) ?? VoiceTape{}).path.is_empty()
+        let frame:[u8;1920]=[0;1920]
+        frame[0]=2
+        let gate=SpeechGate{}
+        assert speech_packets(mut gate,frame).len()==0
+        assert voice_frame(mut tape,frame)?
+        let first=std.sys.Fs.read_regular_bounded(tape.path,4096)?
+        assert first.len()==1964 && first.byte(44)==2 && first.byte(40)==128 && first.byte(41)==7
+        frame[0]=42
+        assert voice_frame(mut tape,frame)?
+        let second=std.sys.Fs.read_regular_bounded(tape.path,4096)?
+        assert second.len()==3884 && second.byte(44)==2 && second.byte(1964)==42
+        assert second.byte(4)==36 && second.byte(5)==15 && second.byte(40)==0 && second.byte(41)==15
+        assert (std.sys.Fs.lstat(tape.path)?.mode & 511)==384
+        tape.bytes=VOICE_LIMIT
+        assert !voice_frame(mut tape,frame)?
+        tape.bytes=3840
+        std.sys.Fs.rename(tape.path,"$dir/old.wav")?
+        let other=voice_open(dir,7)?
+        assert other.inode!=tape.inode && !voice_frame(mut tape,frame)?
+        assert std.sys.Fs.lstat(other.path)?.len==44
+    }
+}

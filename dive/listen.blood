@@ -48,9 +48,15 @@ fn listen_stop(mut s:Session) needs { IO, UI, std.sys.Clock } {
 const DIVE_MIC_SETTINGS:str="{\"values\":{\"caps_gate\":false,\"wake_word\":false}}"
 fn listen_open(mut s:Session, fixture:bool) needs { IO, Mac, UI, std.sys.Clock, std.sys.Fs } {
     if s.speech.len()>0 { return }
+    capture_begin(mut s,true)
     if s.binding.provider!="RealTalk" {
         let mode=if fixture {"--fixture"} else {"--transcribe"}
-        let .Some(c)=spawn("DiveLink",[mode],s.dir) else {listen_end(mut s,"Missing DiveLink");return}
+        let options:Vec<str>=[mode]
+        if !s.capture.folder.is_empty() {
+            options.push("--capture")
+            options.push(s.capture.folder.clone())
+        }
+        let .Some(c)=spawn("DiveLink",options,s.dir) else {listen_end(mut s,"Missing DiveLink");return}
         c.direct=true
         if s.job.status=="Stopped" || s.job.status=="Rejected" {s.job=Agenda{status:"Ready"}}
         s.speech.push(move c)
@@ -80,6 +86,7 @@ fn listen_open(mut s:Session, fixture:bool) needs { IO, Mac, UI, std.sys.Clock, 
     s.ears=Listening {deadline:now()+20000000}
     s.words="Starting RealTalk…"
     log(mut s,0,"Voice","Opening RealTalk · HE and EN",0)
+    if !s.capture.folder.is_empty() {log(mut s,0,"Audio recording","Audio unavailable · external RealTalk mic",0)}
 }
 fn listen_start(mut s:Session) needs { IO, Mac, UI, std.sys.Clock, std.sys.Fs } {
     listen_open(mut s,false)
@@ -252,12 +259,23 @@ fn listen_poll(mut s:Session) -> Vec<str> needs { IO, UI, std.sys.Clock } {
                 s.words="Opening microphone…"
             }
             s.tick+=1
+        } else if kind=="capture" && s.speech[0].direct && !s.capture.folder.is_empty() {
+            let message=string(row,"text")
+            log(mut s,0,"Audio recording",message,0)
+            if message.starts_with("Audio ") {s.words=message.clone();s.tick+=1}
         } else if kind=="level" && s.ears.open {
             let v=member(row,"v").as_f64() ?? 0.0
             if v>=0.0 && v<=1.0 && v!=s.ears.level { s.ears.level=v; s.tick+=1 }
         } else if kind=="user" {
             let context=speech_context(s)
             let text=speech_input(mut s.ears,row,mut s.words,at,context)
+            // Preserve final recognition before batching, corrections and
+            // consent checks can drop it. Never dispatch a partial hypothesis.
+            if !s.capture.folder.is_empty() && member(row,"done").as_bool()==.Some(true) {
+                let transcript=string(row,"text")
+                let event=if text.is_empty() {"Speech ignored"} else {"Speech final"}
+                log(mut s,0,event,if transcript.is_empty() {"Empty transcript"} else if transcript.len>8000 {"Oversized transcript"} else {transcript.clone()},0)
+            }
             if !text.is_empty() { finals.push(text.clone()) }
             s.tick+=1
         }
@@ -279,6 +297,8 @@ fn listen_check(dir:str,pcm:str) needs { IO,UI,Mac,std.sys.Fs,std.sys.Clock,std.
 fn listen_fixture(dir:str,pcm:str,expected:u64) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock,std.sys.Stdio} fails {love.Error,std.sys.IoError} {
     let s=begin(dir)?
     let started=now()
+    capture_setup(mut s,"$dir/Review",false)
+    defer capture_finish(mut s)
     listen_open(mut s,true)
     defer listen_stop(mut s)
     let count=0u64
@@ -287,6 +307,7 @@ fn listen_fixture(dir:str,pcm:str,expected:u64) needs {IO,UI,Mac,std.sys.Fs,std.
         let pool=Mac.pool()
         defer Mac.drain(pool)
         let finals=listen_poll(mut s)
+        capture_flush(mut s)
         if listen_ready(s) && !fed {
             fed=true
             let data=std.sys.Fs.read_regular_bounded(pcm,1000000)?
@@ -303,6 +324,18 @@ fn listen_fixture(dir:str,pcm:str,expected:u64) needs {IO,UI,Mac,std.sys.Fs,std.
     if count<expected { std.sys.Stdio.write_out("Incomplete voice fixture · ${s.notice}\n")? }
     listen_stop(mut s)
     assert !listen_ready(s) && s.speech.len()==0 && s.ears.level==0.0
+    let run=s.capture.folder.clone()
+    capture_finish(mut s)
+    assert !run.is_empty() && !s.capture.warning
+    let files=std.sys.Fs.list(run)?
+    let bytes=0u64
+    for f in files {
+        if f.name.ends_with(".wav") {bytes=std.sys.Fs.lstat("$run/${f.name}")?.len}
+    }
+    let html=std.sys.Fs.read_regular_bounded("$run/index.html",16777216)?.to_str() ?? ""
+    assert bytes>44 && html.contains("<audio controls") && html.contains("</footer>")
+    if count>0 {assert html.contains("Speech final")}
+    std.sys.Stdio.write_out("Private replay verified · $bytes WAV bytes · $count transcripts\n")?
 }
 
 // One audio callback can contain several final items after an interruption.

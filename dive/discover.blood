@@ -119,15 +119,10 @@ fn discover_open(mut dest:MacState,text:str) -> str needs {Desk,Mac,UI,IO,std.sy
     let id=installed_bundle(hits.path,name)
     if id.is_empty() { return "Blocked · Cannot verify this installed application" }
     let url=Desk.fileURL(Desk.urls(),ns(hits.path))
+    let warm=warm_open(mut dest,name,url)
+    if !warm.is_empty() {return warm}
     if !Desk.openURL(workspace(),url) { return "Blocked · Cannot open $name" }
-    dest.name=name.clone()
-    if match_installed(name) is .Some(app) {
-        let _=Desk.focus(app,0)
-        dest.pid=Desk.pid(app)
-        return "Observed $name · PID ${dest.pid}"
-    }
-    dest.deadline=now()+7000000
-    "Launch accepted · waiting for $name"
+    bind_launch(mut dest,name,true)
 }
 
 test "discovery only accepts simple explicit app names absent from the static catalogue" {

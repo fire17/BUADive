@@ -1,0 +1,223 @@
+namespace dive
+
+// The private replay and the support log are different data boundaries.
+// Only review_signal() may write to the monitor's inbox.
+struct RunCapture {
+    base:str="", enabled:bool=false, monitor:bool=false, warning:bool=false
+    folder:str="", key:str="", since:u64=0, seen:u64=0
+    journal:u64=0, page:u64=0
+    stats:RunStats=RunStats{}
+}
+struct RunStats {
+    rows:u64=0, failures:u64=0, prompts:u64=0, slow:u64=0, max_ms:u64=0,
+    trace:Vec<str>=[], epoch:u64=0, counting:bool=false, started:u64=0, tool:str="", suspect:str=""
+}
+fn private_dir(path:str)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+    let _=std.sys.Fs.create_dir_mode(path,448) ?? ()
+    let st=std.sys.Fs.lstat(path)?
+    st.kind==.Dir && (st.mode & 63)==0
+}
+fn new_private(path:str,contents:str)->u64 needs {std.sys.Fs} fails {std.sys.IoError} {
+    let fd=std.sys.Fs.open(path,.CreateNew)?
+    defer {let _=std.sys.Fs.close(move fd) ?? ()}
+    std.sys.set_file_mode(fd,384)?
+    let info=std.sys.Fs.stat_fd(fd)?
+    if info.kind!=.File || info.nlink!=1 || (info.mode & 63)!=0 {return 0}
+    if !contents.is_empty() && std.sys.Fs.write_at(fd,0,contents)?!=contents.len {return 0}
+    info.inode
+}
+fn append_private(path:str,inode:u64,value:str)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+    let fd=std.sys.Fs.open(path,.ReadWriteNoFollow)?
+    defer {let _=std.sys.Fs.close(move fd) ?? ()}
+    let info=std.sys.Fs.stat_fd(fd)?
+    if info.kind!=.File || info.inode!=inode || info.nlink!=1 || (info.mode & 63)!=0 || info.len+value.len>16777216 {return false}
+    std.sys.Fs.write_at(fd,info.len,value)?==value.len
+}
+fn capture_setup(mut s:Session,base:str,monitor:bool) needs {std.sys.Fs} {
+    let ok=base.starts_with("/") && (private_dir(base) ?? false) && (private_dir("$base/Runs") ?? false)
+    s.capture=RunCapture{base:base.clone(),monitor,enabled:ok,warning:!ok}
+}
+fn has_recording_space(base:str)->bool needs {Mac,IO} {
+    let .Some(attrs)=IO.space(IO.manager(IO.files()),ns(base),0) else {return false}
+    let .Some(bytes)=IO.value(attrs,ns("NSFileSystemFreeSize")) else {return false}
+    IO.bytesFree(bytes)>268435456
+}
+fn capture_begin(mut s:Session,voice:bool) needs {std.sys.Fs,std.sys.Clock,Mac,IO} {
+    if !s.capture.enabled || !s.capture.folder.is_empty() {return}
+    if s.capture.monitor && !has_recording_space(s.capture.base) {s.capture.warning=true;s.tick+=1;return}
+    let key="${std.time.wall_ns()}"
+    let path="${s.capture.base}/Runs/$key"
+    let mode=if voice {"Voice"} else {"Keyboard"}
+    s.capture.warning=true
+    let _=std.sys.Fs.create_dir_mode(path,448) ?? return
+    if !(private_dir(path) ?? false) {return}
+    let journal=new_private("$path/events.jsonl","") ?? return
+    let page=new_private("$path/index.html",replay_head(key,mode)) ?? return
+    if journal==0 || page==0 {return}
+    s.capture=RunCapture{base:s.capture.base.clone(),enabled:true,monitor:s.capture.monitor,folder:path,key,
+        since:now()-s.since,seen:s.seq,journal,page}
+}
+fn review_tool(value:str)->str {
+    if value=="planner" || value=="voice" || !diagnostic_tool(value).is_empty() {return value.clone()}
+    "none"
+}
+fn review_signal(r:RunStats)->str {
+    let tool=review_tool(r.suspect)
+    "failures=${r.failures} prompts=${r.prompts} slow=${r.slow} max_ms=${r.max_ms} tool=$tool\n"
+}
+fn review_row(mut r:RunStats,e:Entry)->bool {
+    r.rows+=1
+    let name=e.event.clone()
+    let ev=diagnostic_event(name)
+    if ev=="Typed" || (ev=="Voice" && !e.detail.starts_with("Opening ")) || ev=="Request" {
+        r.counting=true
+        r.started=e.time_us
+        r.tool=""
+    }
+    if ev=="Direct" {let prefix="Direct · ";r.tool=diagnostic_tool(name[prefix.len..name.len].clone())}
+    if ev=="Dispatch" {r.tool=diagnostic_tool(name)}
+    if ev=="Connecting" || ev=="Warm session" {r.tool="planner"}
+    if ev=="Mic off" || ev=="Audio recording" {r.tool="voice"}
+    let prompt=ev=="Share review" || ev=="Needs approval" || ev=="Review message" || ev=="Choose contact" || ev=="Unclear confirmation"
+    let failure=(ev=="Direct" && e.detail.starts_with("Blocked")) || ev=="Rejected" || ev=="Stopped" || ev=="Partial" || ev=="Access expired" || ev=="Launch mismatch" ||
+        (ev=="Audio recording" && e.detail.starts_with("Audio ")) ||
+        (ev=="Mic off" && e.detail!="Listening ended" && e.detail!="Microphone off")
+    if prompt {r.prompts+=1}
+    if failure {r.failures+=1}
+    let slow=false
+    if r.counting && (prompt || failure || ev=="Direct" || ev=="Dispatch" || ev=="Complete" || ev=="Finished" || ev=="Cancelled") {
+        r.counting=false
+        let ms=(e.time_us-r.started)/1000
+        if ms>r.max_ms {r.max_ms=ms}
+        if ms>=3000 && ev!="Cancelled" {r.slow+=1;slow=true}
+    }
+    if failure || slow || (prompt && r.prompts>1) {r.suspect=r.tool.clone()}
+    if r.rows==1 {r.epoch=e.time_us}
+    let phase=if failure {"failed"} else if prompt {"prompt"} else if ev=="Direct" || ev=="Dispatch" {"action"}
+        else if ev=="macOS receipt" || ev=="Verified" {"verified"} else if ev=="Complete" {"complete"}
+        else if ev=="Connecting" || ev=="Warm session" {"plan"} else if ev=="Cancelled" {"cancelled"}
+        else if ev=="Speech final" {"transcript"} else if ev=="Speech ignored" {"ignored"}
+        else if ev=="Typed" || ev=="Voice" || ev=="Request" {"input"} else {""}
+    if !phase.is_empty() {
+        let reason=if failure {diagnostic_reason(e.detail)} else {"none"}
+        let record="${(e.time_us-r.epoch)/1000} $phase ${review_tool(r.tool)} $reason"
+        if r.trace.len()>=96 {let _=r.trace.remove(0) ?? return false}
+        r.trace.push(record)
+    }
+    prompt || failure || slow
+}
+fn replay_head(key:str,mode:str)->str {
+    let html="<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><meta http-equiv=Content-Security-Policy content=\"default-src 'none';style-src 'unsafe-inline';media-src 'self' file:\"><title>Dive · $key</title>"
+    html.push("<style>body{max-width:850px;margin:6vh auto;padding:0 5%;background:#f8faf8;color:#142331;font:16px/1.5 system-ui}h1{font-size:36px;letter-spacing:-1px}small,time{color:#50677a;font-variant-numeric:tabular-nums}article{padding:14px 16px;margin:4px 0;border-left:4px solid #19a583;background:white;overflow-wrap:anywhere}article.warn{border-color:#d97624;background:#fff6ee}time{display:inline-block;width:100px}p{white-space:pre-wrap;margin:.4em 0}audio{width:100%}footer{padding:24px;background:#142331;color:white;border-radius:12px;margin-top:20px}</style>")
+    html.push("<body><small>DIVE &nbsp; / &nbsp; LOCAL REPLAY &nbsp; · &nbsp; $key</small><h1>$mode session</h1><p>Elapsed from start · orange marks delays, reviews and problems.</p>")
+    html
+}
+fn replay_row(e:Entry,offset:u64,alert:bool)->str {
+    let style=if alert {"warn"} else {"ok"}
+    let line="<article class=$style><time>+${pretty(e.time_us-offset)}</time> <b>${xml(e.event)}</b> <small> · ${xml(e.target)} · ${xml(e.planned_by)} · ${pretty(e.cost_us)}</small><p dir=auto>${xml(e.detail)}</p>"
+    if e.event=="Audio recording" && e.detail.starts_with("voice-") && e.detail.ends_with(".wav") && e.detail.len>10 &&
+        (std.text.parse_u64(e.detail[6..e.detail.len-4].clone()) ?? 0)>0 {
+        line.push("<audio controls preload=metadata src=\"${xml(e.detail)}\"></audio>")
+    }
+    line.push("</article>\n")
+    line
+}
+fn capture_flush(mut s:Session) needs {std.sys.Fs} {
+    if s.capture.folder.is_empty() || s.seq<=s.capture.seen {return}
+    let rows=""
+    let html=""
+    let delta=s.seq-s.capture.seen
+    let n=s.log.len()
+    if delta>n {s.capture.warning=true}
+    let first=if delta<n {n-delta} else {0u64}
+    for i in first..n {
+        let row=s.log[i].clone()
+        rows.push(std.json.encode(row))
+        rows.push("\n")
+        let alert=review_row(mut s.capture.stats,row)
+        html.push(replay_row(row,s.capture.since,alert))
+        if row.event=="Audio recording" && row.detail.starts_with("Audio ") {s.capture.warning=true}
+    }
+    s.capture.seen=s.seq
+    let path=s.capture.folder.clone()
+    if !(append_private("$path/events.jsonl",s.capture.journal,rows) ?? false) {s.capture.warning=true}
+    if !(append_private("$path/index.html",s.capture.page,html) ?? false) {s.capture.warning=true}
+}
+fn publish_review(c:RunCapture) ->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+    let summary=review_signal(c.stats)
+    if new_private("${c.folder}/summary.txt",summary)?==0 {return false}
+    if !c.monitor {return true}
+    let inbox="${c.base}/Inbox"
+    if !private_dir(inbox)? {return false}
+    let temp="${c.folder}/pending"
+    let signal=summary.clone()
+    for row in c.stats.trace {signal.push(row);signal.push("\n")}
+    if new_private(temp,signal)?==0 {return false}
+    std.sys.Fs.rename(temp,"$inbox/${c.key}")?
+    true
+}
+fn capture_finish(mut s:Session) needs {std.sys.Fs} {
+    if s.capture.folder.is_empty() {return}
+    capture_flush(mut s)
+    if !(publish_review(s.capture) ?? false) {s.capture.warning=true}
+    let r=s.capture.stats.clone()
+    let note=if s.capture.warning {" · Incomplete recording"} else {""}
+    let footer="<footer><b>${r.rows} events · ${r.failures} problems · ${r.prompts} prompts · ${r.slow} delays$note</b><br>Longest wait for first action or decision &nbsp; ${r.max_ms} ms</footer></body></html>"
+    if !(append_private("${s.capture.folder}/index.html",s.capture.page,footer) ?? false) {s.capture.warning=true}
+    s.capture.folder=""
+    s.tick+=1
+}
+fn capture_tick(mut s:Session) needs {std.sys.Fs} {
+    if s.capture.folder.is_empty() {return}
+    if s.speech.len()==0 && !active(s.job) && !access_wait(s) && !s.game.active && !s.show.busy && !s.watch.active {capture_finish(mut s)}
+    else {capture_flush(mut s)}
+}
+fn run_command(mut s:Session,raw:str)->bool needs {IO,Mac,Desk,UI,std.sys.Clock,std.sys.Fs} {
+    let key=phrase_key(raw)
+    if key=="show runs" || key=="open runs" || key=="הצג ריצות" || key=="show reviews" {
+        let kind=if key=="show reviews" {"Reviewed"} else {"Runs"}
+        if s.capture.base.is_empty() || !Desk.openFile(workspace(),ns("${s.capture.base}/$kind")) {s.notice="No saved runs yet"}
+        else {s.notice="Opened $kind"}
+    } else if key=="private mode" || key=="מצב פרטי" {
+        listen_stop(mut s)
+        capture_finish(mut s)
+        s.capture.enabled=false
+        s.notice="Recording off until restart"
+    } else if key=="record runs" || key=="הקלט ריצות" {
+        if s.capture.base.is_empty() {s.notice="Private folder unavailable"}
+        else {s.capture.enabled=true;s.notice="Recording from next session"}
+    } else {return false}
+    s.tick+=1
+    true
+}
+
+test "private replay outlives the ring and only a single bounded diagnostic reaches the queue" {
+    provide {std.sys.Host,std.os.Libc,IO,Mac} {
+        let base=std.os.temp_dir("/tmp","dive-replay")?
+        defer {let _=std.os.remove_all(base) ?? ()}
+        let s=begin(base)?
+        capture_setup(mut s,base,false)
+        capture_begin(mut s,false)
+        s.capture.monitor=true
+        let folder=s.capture.folder.clone()
+        let id=s.capture.key.clone()
+        assert !folder.is_empty()
+        log(mut s,0,"Typed","<script>PRIVATE</script>",0)
+        log(mut s,3,"Direct · close_window","Blocked · PRIVATE",0)
+        for i in 0..250 {
+            log(mut s,0,"Trace","a test",i)
+            if i%20==0 {capture_flush(mut s)}
+        }
+        assert !exists("$base/Inbox/$id")
+        capture_finish(mut s)
+        capture_finish(mut s)
+        assert !s.capture.warning && s.capture.stats.rows==252
+        let receipt=std.sys.Fs.read_regular_bounded("$base/Inbox/$id",8192)?.to_str() ?? ""
+        assert receipt.starts_with("failures=1 prompts=0 slow=0 ") && receipt.contains("tool=close_window\n") && receipt.contains("failed close_window blocked") && !receipt.contains("PRIVATE")
+        let history=std.sys.Fs.read_regular_bounded("$folder/events.jsonl",1000000)?.to_str() ?? ""
+        assert history.contains("PRIVATE") && history.split("\n").len()>=252
+        let html=std.sys.Fs.read_regular_bounded("$folder/index.html",1000000)?.to_str() ?? ""
+        assert html.contains("&lt;script&gt;") && !html.contains("<script>") && html.contains("252 events")
+        assert (std.sys.Fs.lstat(folder)?.mode & 511)==448 && (std.sys.Fs.lstat("$folder/events.jsonl")?.mode & 511)==384
+    }
+}

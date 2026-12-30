@@ -2,6 +2,22 @@ namespace dive
 
 // Only complete literal requests bypass the model. A grammar miss falls
 // through as a whole, never as a partially executed prefix.
+fn tab_request(text:str,bound:bool)->str {
+    let low=phrase_key(text)
+    for start in ["select tab ","switch to tab ","go to tab ","show tab ","open tab ","בחר לשונית ","עבור ללשונית ","תעבור ללשונית ","פתח לשונית ","עבור לכרטיסייה ","תעבור לכרטיסייה ","switch to ","go to "] {
+        if !low.starts_with(start) {continue}
+        let bare=start=="go to " || start=="switch to "
+        if bare && !bound && !low.ends_with(" tab") {return ""}
+        let end=if low.ends_with(" tab") {low.len-4} else {low.len}
+        if end<=start.len {return ""}
+        let label=text[start.len..end].trim()
+        for sep in [" and "," then "," ואז ",";","/","\n"] {
+            if std.text.ascii_lower_str(label).contains(sep) {return ""}
+        }
+        return label.clone()
+    }
+    ""
+}
 fn quick_plan(goal:str,last:str) -> Plan {
     let empty=Plan{steps:[]}
     let p=Plan{steps:[]}
@@ -9,7 +25,7 @@ fn quick_plan(goal:str,last:str) -> Plan {
     if text.is_empty() || text.len>1600 {return empty}
     let low=std.text.ascii_lower_str(text)
     let name=last.clone()
-    for separator in [" and then "," then "," and "," ואז "," ותחשב "," וחשב "," ותכתוב "," וכתוב "," ותקליד "," וחפש "," ותחפש "," וגלול ", "; "] {
+    for separator in [" and then "," then "," and "," ואז "," ותחשב "," וחשב "," ותכתוב "," וכתוב "," ותקליד "," וחפש "," ותחפש "," וגלול ", " ותעבור ", " ועבור ", "; "] {
         let i=low.find(separator) ?? continue
         let first=command(text[0..i])
         if first.tool!="open_app" && first.tool!="open_folder" {
@@ -31,9 +47,8 @@ fn quick_plan(goal:str,last:str) -> Plan {
         key=="list_apps" || key=="inspect" || key=="observe" || a.tool=="list_files" ||
         (a.tool=="open_url" && p.steps.len()==0 && text.contains("https://")) {
         p.steps.push(a.clone())
-    } else if key.starts_with("select tab ") || key.starts_with("switch to tab ") || key.starts_with("בחר לשונית ") {
-        let i=key.find("tab ") ?? (key.find("לשונית ") ?? return empty)
-        let label=text[i+(if key.starts_with("בחר") {"לשונית ".len} else {4u64})..text.len].trim()
+    } else if !tab_request(text,p.steps.len()>0).is_empty() {
+        let label=tab_request(text,p.steps.len()>0)
         p.steps.push(action("ui_tab",label))
     } else if key=="read" || key=="inspect ui" || key=="הצג כפתורים" || key=="read buttons" || key=="list buttons" || key=="show controls" {
         p.steps.push(action("ui_map",""))
@@ -86,6 +101,10 @@ test "literal desktop tasks keep case and bind compound actions to the requested
     assert quick_plan("Open Dictionary and search for glacier","").steps[0]==action("open_installed","dictionary")
     assert quick_plan("Open Terminal and search for glacier","").steps.len()==0
     assert quick_plan("Open Clock and select tab Stopwatch","").steps[1]==action("ui_tab","Stopwatch")
+    assert quick_plan("Open Clock and go to Stopwatch.","").steps[1]==action("ui_tab","Stopwatch")
+    assert tab_request("תעבור ללשונית Stopwatch.",false)=="Stopwatch"
+    assert tab_request("go to a website",false)==""
+    assert tab_request("go to tab X and delete",true)==""
     assert quick_plan("בחר לשונית Dictionary","Dictionary").steps[0]==action("ui_tab","Dictionary")
     assert quick_plan("Open Downloads then list buttons","").steps[1].tool=="ui_map"
     assert quick_plan("open https://example.org/A","").steps[0].arg=="https://example.org/A"

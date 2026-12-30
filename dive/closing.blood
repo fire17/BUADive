@@ -1,0 +1,181 @@
+namespace dive
+
+// Exact local commands only. No planner tool, global shortcut, forced
+// termination, or automatic response to a document's save dialog.
+struct Closing {
+    pid:i32=0, name:str="", quit:bool=false, windows:u64=0, until:u64=0
+}
+
+fn close_action(raw:str)->Option<Action> {
+    if raw.len>380 || raw.contains("\n") || raw.contains("\r") || raw.contains("\0") {return .None}
+    let text=std.text.join(std.text.split_whitespace(phrase_key(raw).replace(","," ").replace("’","'").replace("־"," "))," ").replace("whats app","whatsapp").replace("what's app","whatsapp")
+    let ask=launch_trim(text,
+        ["hey","please","can you","could you","would you","kindly","i want you to","היי","הי","בבקשה","אנא","אפשר","אתה יכול","את יכולה","תוכל","תוכלי","אני רוצה","רק"],
+        ["please","now","instead","for me","thanks","thank you","on my mac","בבקשה","תודה רבה","תודה","עכשיו","רגע","במחשב שלי","על המק","לגמרי"])
+    for verb in ["close","סגור","סגרי","תסגור","תסגרי","תסגרו","לסגור","שתסגור","שתסגרי","quit","exit","צא","צאי","תצא","תצאי","לצאת"] {
+        if !ask.starts_with("$verb ") {continue}
+        let quit=verb=="quit" || verb=="exit" || verb=="צא" || verb=="צאי" || verb=="תצא" || verb=="תצאי" || verb=="לצאת"
+        let tool=if quit {"quit_app"} else {"close_window"}
+        let target=launch_trim(ask[verb.len+1..ask.len].trim(),
+            ["please","the","my","window of","window for","לי","בבקשה","עכשיו","רגע","את","ה","של","אפליקציית","אפליקצית","האפליקציה","אפליקציה","היישום","התוכנה","החלון של","חלון של"],
+            ["window","desktop application","desktop app","application","app"])
+        if target=="it" || target=="this" || target=="current" || target=="window" ||
+           target=="זה" || target=="אותה" || target=="אותו" || target=="החלון" || target=="החלון הזה" {
+            return .Some(action(tool,"@current"))
+        }
+        if quit && target.starts_with("מ") && target.len>2 {
+            let from=target[2..target.len].trim()
+            if !launch_name(from).is_empty() {target=from.clone()}
+        }
+        if target.ends_with(".app") {target=target[0..target.len-4].trim()}
+        let name=launch_name(target)
+        if name=="WhatsApp" || (name.is_empty() && launch_name(target.replace("-"," "))=="WhatsApp") {
+            return .Some(action(tool,"WhatsApp"))
+        }
+        if !name.is_empty() {return .Some(action(tool,name))}
+        if !installed_guard(target,"") || whatsapp_web_target(target) {return .Some(action(tool,""))}
+        for join in [" and "," then "," or "," --"," ואז "," או "," וגם "," ותפתח "," ותכתוב "," ושלח "] {
+            if target.contains(join) {return .Some(action(tool,""))}
+        }
+        return .Some(action(tool,target))
+    }
+    .None
+}
+
+fn window_count(root:Obj)->Option<u64> needs {Desk,Mac} {
+    let .Some(windows)=attr(root,"AXWindows") else {return .None}
+    defer Desk.release(windows)
+    if Desk.typeOf(windows)!=Desk.arrayId() {return .None}
+    .Some(Desk.count(windows))
+}
+fn closing_dialog(win:Obj)->bool needs {Desk,Mac} {
+    if !editor_window(win,true) {return true}
+    if attr(win,"AXSheets") is .Some(sheets) {
+        defer Desk.release(sheets)
+        if Desk.typeOf(sheets)!=Desk.arrayId() || Desk.count(sheets)>0 {return true}
+    }
+    false
+}
+
+// Return an error, or start a read-only verification on the next event turn.
+fn closing_start(mut pending:Closing,app:Obj)->str needs {Desk,Mac,std.sys.Clock} {
+    let root=Desk.application(pending.pid)
+    defer Desk.release(root)
+    let _=Desk.limit(root,0.12)
+    let .Some(count)=window_count(root) else {return "Blocked · Cannot verify windows"}
+    pending.windows=count
+    if count>0 {
+        // Dive may have keyboard focus while the named app stays in the background.
+        let key="AXFocusedWindow"
+        let selected=attr(root,key)
+        if selected is .None {key="AXMainWindow";selected=attr(root,key)}
+        let .Some(win)=selected else {return "Blocked · No focused or main window"}
+        defer Desk.release(win)
+        if closing_dialog(win) {return "Blocked · Check the dialog in ${pending.name}"}
+        if !pending.quit {
+            let .Some(button)=attr(win,"AXCloseButton") else {return "Blocked · No window close button"}
+            defer Desk.release(button)
+            if !ax_same(root,key,win) || !ax_same(win,"AXCloseButton",button) ||
+               ax_text(button,"AXRole")!="AXButton" {return "Blocked · Window changed"}
+            if Desk.press(button,ns("AXPress"))!=0 {return "Blocked · Close unconfirmed, check ${pending.name}"}
+            return ""
+        }
+    }
+    if !pending.quit {return "No open window · ${pending.name}"}
+    if !Desk.requestQuit(app) {return "Blocked · Quit unconfirmed, check ${pending.name}"}
+    ""
+}
+
+fn close_command(mut s:Session,text:str,a:Action) needs {Desk,Mac,UI,IO,std.sys.Clock} fails {love.Error} {
+    let prev=s.dest.clone()
+    if active(s.job) || access_wait(s) {cancel(mut s,"New command")}
+    s.run+=1
+    s.thinking=now()
+    s.last_plan=0
+    s.prior_us=0
+    s.job=Agenda{goal:text.clone(),origin:"Local",target:"Mac",status:"Running",literal:true}
+    log(mut s,0,"Request",text,0)
+    let name=watch_app(a.arg,prev)
+    if name.is_empty() || (a.tool=="quit_app" && name=="Finder") {
+        fail_job(mut s,"Name one running app · try “Close WhatsApp”");return
+    }
+    let .Some(app)=running(name) else {fail_job(mut s,"No unique running app · $name");return}
+    let pid=Desk.pid(app)
+    if pid<=0 || (a.arg=="@current" && pid!=prev.pid) {fail_job(mut s,"Blocked · Target changed");return}
+    if !Desk.trusted() {wait_for_access(mut s,false);return}
+    let pending=Closing{pid,name:name.clone(),quit:a.tool=="quit_app"}
+    let result=closing_start(mut pending,app)
+    let elapsed=now()-s.thinking
+    log(mut s,3,"Direct · ${a.tool}",if result.is_empty() {"Requested $name"} else {result.clone()},elapsed)
+    if result.starts_with("Blocked") {fail_job(mut s,result);return}
+    if !result.is_empty() {
+        s.job.status="Complete"
+        s.notice=result.clone()
+        report(mut s.xo,result)?
+        log(mut s,5,"Complete",result,elapsed)
+        return
+    }
+    if s.watch.active && s.watch.pid==pid {watch_stop(mut s,"Closing watched app")}
+    s.dest=MacState{}
+    pending.until=now()+(if pending.quit {4000000u64} else {1800000u64})
+    s.job.closing=pending.clone()
+    s.notice="Closing $name"
+}
+
+fn closing_advance(mut s:Session) needs {Desk,Mac,UI,IO,std.sys.Clock} fails {love.Error} {
+    let wait=s.job.closing.clone()
+    let apps=Desk.apps(workspace())
+    let gone=true
+    let accessory=false
+    for i in 0..Desk.count(apps) {
+        let app=Desk.at(apps,i)
+        if Desk.pid(app)!=wait.pid {continue}
+        gone=Desk.terminatedApp(app)
+        accessory=Desk.policy(app)!=0
+        break
+    }
+    // Some apps retire their UI and leave a helper in the same PID.
+    // Report that distinction. Never force-quit or claim the PID exited.
+    let closed=gone
+    let background=false
+    if !gone && (!wait.quit || accessory) {
+        let root=Desk.application(wait.pid)
+        defer Desk.release(root)
+        let _=Desk.limit(root,0.08)
+        if window_count(root) is .Some(count) {
+            background=wait.quit && accessory && count==0
+            closed=background || (!wait.quit && count<wait.windows)
+        }
+    }
+    if !closed {
+        if now()>=wait.until {
+            fail_job(mut s,if wait.quit {"Quit unconfirmed · ${wait.name} still running"} else {"Close unconfirmed · check ${wait.name} for a dialog"})
+        }
+        else {s.job.due=now()+45000}
+        return
+    }
+    let result=if gone {"${wait.name} quit"} else if background {"${wait.name} closed · still in background"} else {"Window closed · ${wait.name}"}
+    s.job.status="Complete"
+    s.notice=result.clone()
+    s.prior_us=now()-s.thinking
+    report(mut s.xo,result)?
+    log(mut s,4,"macOS receipt",result,s.prior_us)
+    log(mut s,5,"Complete",result,s.prior_us)
+}
+
+test "native close stays local for Hebrew and English without exposing a model tool" {
+    for phrase in ["תסגור וואטסאפ בבקשה.","סגור את הוואטסאפ","תסגרי לי את הוואטס־אפ, תודה.","תוכל לסגור בבקשה את ווטסאפ?", "Close WhatsApp please.", "Could you close the WhatsApp window?", "Close What's App"] {
+        assert close_action(phrase)==.Some(action("close_window","WhatsApp"))
+    }
+    assert close_action("close Font Book")==.Some(action("close_window","font book"))
+    assert close_action("תצא מהוואטסאפ")==.Some(action("quit_app","WhatsApp"))
+    assert close_action("Quit Calculator")==.Some(action("quit_app","Calculator"))
+    assert close_action("Close it")==.Some(action("close_window","@current"))
+    assert close_action("close WhatsApp and open Safari")==.Some(action("close_window",""))
+    assert close_action("close WhatsApp Web")==.Some(action("close_window",""))
+    for phrase in ["Open WhatsApp","do not close WhatsApp","אל תסגור וואטסאפ","force quit Clock","type close Clock"] {
+        assert close_action(phrase) is .None
+    }
+    assert !desktop(action("close_window","WhatsApp"))
+    assert !desktop(action("quit_app","Calculator"))
+}

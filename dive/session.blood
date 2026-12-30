@@ -6,6 +6,7 @@ struct Entry {
     event: str, detail: str, provider: str, model: str, target: str, world: World, planned_by: str
 }
 struct Agenda {
+    closing:Closing=Closing{}
     repaired:bool=false, tab_retry:bool=false, resolved_tab:str="", suggestion:str=""
     retry_until:u64=0, outcome:str="", literal:bool=false
     access_until:u64=0
@@ -15,6 +16,7 @@ struct Agenda {
     attempt:u64=0, round: u64 = 0, inspected_pid: i32 = 0
 }
 struct Session {
+    capture:RunCapture=RunCapture{}
     examples:u64=0
     watch:Watch=Watch{}
     contact:Contact=Contact{}
@@ -289,6 +291,7 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
         if result == "ready" {
             let raw=s.planner[0].answer.clone()
             if !live_provider(s.binding) { close_worker(mut s.planner) }
+            if !s.capture.folder.is_empty() {log(mut s,1,"Model response",raw,now()-s.thinking)}
             accept_proposal(mut s,raw)?
             if repair_plan(mut s) {return}
         } else if !result.is_empty() { fail_job(mut s,result) }
@@ -325,6 +328,7 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
     }
     if s.job.status=="Contact" {contact_advance(mut s);return}
     if s.job.status != "Running" || s.job.paused || now() < s.job.due { return }
+    if s.job.closing.pid>0 {closing_advance(mut s)?;return}
     if s.job.at >= s.job.plan.steps.len() {
         s.job.status = "Complete"
         s.notice = if !s.job.outcome.is_empty() {s.job.outcome.clone()} else {"Completed ${s.job.at} steps"}

@@ -3,7 +3,10 @@ namespace dive
 // Bind input to a verified process. The session checks each tool's review
 // policy before dispatch. No arbitrary paths, interpreter or clipboard reads.
 extern service Desk {
+    @objc("terminate") fn requestQuit(o:Obj)->bool
     @objc("isActive") fn activeApp(o:Obj)->bool
+    @objc("isHidden") fn hiddenApp(o:Obj)->bool
+    @objc("isTerminated") fn terminatedApp(o:Obj)->bool
     fn position(kind:u32,mut p:Point)->Option<Obj> = "AXValueCreate"
     fn spanValue(kind:u32,mut r:TextSpan)->Option<Obj> = "AXValueCreate"
     fn spanRead(o:Obj,kind:u32,mut r:TextSpan)->bool = "AXValueGetValue"
@@ -135,6 +138,46 @@ fn scan(mut s: Scan, item: Obj, query: str, depth: u64) needs { Desk, Mac, UI, s
     }
 }
 struct MacState { name: str = "", pid: i32 = 0, deadline:u64=0, opening:bool=false, previous_title:str="", fresh_title:str="" }
+// Activate only the registered instance with an existing main window.
+// Any uncertainty falls through to the normal open/reopen event. Only
+// structural window attributes are read, never field contents or titles.
+fn warm_window(role:str,subrole:str,minimized:bool,hidden:bool,visible:bool)->bool {
+    role=="AXWindow" && subrole=="AXStandardWindow" && !minimized && !hidden && visible
+}
+fn warm_open(mut dest:MacState,name:str,url:Obj)->str needs {Desk,Mac,IO,UI} {
+    let .Some(app)=running(name) else {return ""}
+    let .Some(location)=Desk.bundleLocation(app) else {return ""}
+    if !Desk.equal(location,url) || Desk.hiddenApp(app) || !Desk.trusted() {return ""}
+    let pid=Desk.pid(app)
+    let root=Desk.application(pid)
+    defer Desk.release(root)
+    if Desk.limit(root,0.02)!=0 {return ""}
+    let .Some(win)=attr(root,"AXMainWindow") else {return ""}
+    defer Desk.release(win)
+    if Desk.limit(win,0.02)!=0 {return ""}
+    let keys=Mac.auto(UI.create(IO.array()))
+    for key in ["AXRole","AXSubrole","AXMinimized","AXHidden","AXVisible"] {IO.append(keys,ns(key))}
+    let ptr=0u64
+    if Desk.batch(win,keys,0,mut ptr)!=0 || ptr==0 {return ""}
+    let info=Obj{raw:ptr}
+    defer Desk.release(info)
+    if Desk.count(info)!=5 {return ""}
+    // AXMinimized is required. Some native windows omit AXHidden/AXVisible.
+    if !warm_window(ax_meta(info,0),ax_meta(info,1),ax_flag(info,2,true),ax_flag(info,3,false),ax_flag(info,4,true)) {return ""}
+    if Desk.terminatedApp(app) || Desk.hiddenApp(app) || (!Desk.activeApp(app) && !Desk.focus(app,0)) {return ""}
+    dest=MacState{name:name.clone(),pid}
+    "Observed $name · PID $pid"
+}
+
+test "activation skips minimized, hidden, offscreen and nonstandard windows" {
+    assert warm_window("AXWindow","AXStandardWindow",false,false,true)
+    assert !warm_window("AXWindow","AXStandardWindow",true,false,true)
+    assert !warm_window("AXWindow","AXStandardWindow",false,true,true)
+    assert !warm_window("AXWindow","AXStandardWindow",false,false,false)
+    assert !warm_window("AXWindow","AXDialog",false,false,true)
+    assert !warm_window("","",false,false,true)
+}
+
 fn bind_launch(mut dest:MacState,name:str,activate:bool) -> str needs {Desk,Mac,std.sys.Clock} {
     dest=MacState {name:name.clone()}
     if running(name) is .Some(app) {
@@ -195,6 +238,8 @@ fn os_action(mut dest: MacState, a: Action) -> str needs { Desk, Mac, UI, IO, st
         let .Some(bundle)=Desk.bundle(Desk.bundles(),url) else { return "Blocked · cannot verify $name" }
         let .Some(id)=Desk.identifier(bundle) else { return "Blocked · missing application identifier" }
         if unpack(id)!=expected { return "Blocked · wrong application for $name" }
+        let warm=warm_open(mut dest,name,url)
+        if !warm.is_empty() {return warm}
         if !Desk.openURL(workspace(),url) { return "Blocked · cannot open $name" }
         return bind_launch(mut dest,name,true)
     }

@@ -62,13 +62,14 @@ struct SpeechGate {
     active:bool=false
     frames:u64=0
     quiet:u64=0
+    paused:bool=false
     before:Vec<str>=[]
     level:f64=0.0
     last:f64=0.0
     meter:u64=0
 }
 // Squared energy and peak are independent of integer sign overflow, including
-// the full-scale negative sample. PCM bytes never leave memory as files.
+// the full-scale negative sample.
 fn speech_measure(mut g:SpeechGate,data:[u8]) -> bool {
     if data.len!=1920 { return false }
     let total=0.0
@@ -109,14 +110,20 @@ fn speech_packets(mut g:SpeechGate,data:[u8]) -> Vec<str> {
             g.active=true
             g.frames=0
             g.quiet=0
+            g.paused=false
             std.mem.swap(mut out,mut g.before)
         }
         return out
     }
     out.push(move speech_append(data))
     g.frames+=1
+    if hot && g.quiet>=5 {g.paused=true}
     g.quiet=if hot {0} else {g.quiet+1}
-    if g.quiet>=18 || (g.frames>700 && g.quiet>=7) {
+    // A single short phrase can commit after 480 ms of silence. Preserve
+    // 720 ms for longer speech or a speaker who already paused mid-turn.
+    // As before, a commit requests a final and never executes a partial.
+    let end_frames=if !g.paused && g.frames-g.quiet<=36 {12u64} else {18u64}
+    if g.quiet>=end_frames || (g.frames>700 && g.quiet>=7) {
         out.push(SPEECH_COMMIT.clone())
         g.active=false
         g.history=0
@@ -155,7 +162,7 @@ fn speech_event(mut pending:Vec<SpeechPart>,event:std.json.Value) -> str {
     speech_user(id,json_text(event,"transcript"),true)
 }
 
-fn transcribe(fixture:bool) needs { SpeechAudio,std.sys.Stdio,std.sys.Clock,std.sys.Fs,std.sys.Env,WireHost,objc.BlockRuntime } {
+fn transcribe(fixture:bool,folder:str) needs { SpeechAudio,std.sys.Stdio,std.sys.Clock,std.sys.Fs,std.sys.Env,WireHost,objc.BlockRuntime } {
     if !speech_parent() { return }
     let .Some(wire)=dial("transcribe") else {speech_problem("Cannot connect to transcription");return}
     defer shutdown(move wire)
@@ -179,6 +186,12 @@ fn transcribe(fixture:bool) needs { SpeechAudio,std.sys.Stdio,std.sys.Clock,std.
     defer speech_close(device)
     if !speech_emit("{\"is\":\"ready\",\"mode\":\"dictate\",\"v\":1,\"version\":\"direct\"}") {return}
     if !speech_emit("{\"is\":\"mic\",\"open\":true}") {return}
+    let stamp=std.sys.Clock.now()/1000
+    let tape=voice_open(folder,stamp) ?? VoiceTape{}
+    if !folder.is_empty() {
+        let message=if tape.path.is_empty() {"Audio unavailable"} else {"voice-$stamp.wav"}
+        let _=speech_emit("{\"is\":\"capture\",\"text\":${quote(message)}}")
+    }
     let g=SpeechGate {}
     let recording:Vec<u8>=[]
     let position=0u64
@@ -218,6 +231,13 @@ fn transcribe(fixture:bool) needs { SpeechAudio,std.sys.Stdio,std.sys.Clock,std.
             if code!=0 && code != -9981 {speech_problem("Microphone stopped");return}
             last_frame=at
         }
+        // Retain quiet and rejected speech for diagnosis as well. A disk error
+        // disables recording once and leaves the live speech path running.
+        if !tape.path.is_empty() && !(voice_frame(mut tape,pcm) ?? false) {
+            let why=if tape.bytes+44+1920>VOICE_LIMIT {"Audio limit reached"} else {"Audio write failed"}
+            let _=speech_emit("{\"is\":\"capture\",\"text\":${quote(why)}}")
+            tape=VoiceTape{}
+        }
         for message in speech_packets(mut g,pcm) {
             if !transmit(mut wire,message) {speech_problem("Voice disconnected");return}
         }
@@ -241,7 +261,7 @@ test "Direct speech asks for the Hebrew script and preserves the actual transcri
     let other=parse_json("{\"type\":\"conversation.item.input_audio_transcription.completed\",\"item_id\":\"c\",\"transcript\":\"تفعيل ديمو.\"}")
     assert speech_event(mut p,other)==speech_user("c","تفعيل ديمو.",true)
 }
-test "Direct speech suppresses silence, preserves onset and commits once after 720 ms" {
+test "Direct speech suppresses silence, preserves onset and commits one short phrase after 480 ms" {
     let g=SpeechGate {}
     let quiet:[u8;1920]=[0;1920]
     let sound:[u8;1920]=[0;1920]
@@ -252,7 +272,7 @@ test "Direct speech suppresses silence, preserves onset and commits once after 7
     assert g.active && active.len()==12 && g.level==1.0
     assert json_text(parse_json(active[11]),"type")=="input_audio_buffer.append"
     assert json_text(parse_json(active[11]),"audio").len==2560
-    for i in 0..17u64 {assert speech_packets(mut g,quiet).len()==1}
+    for i in 0..11u64 {assert speech_packets(mut g,quiet).len()==1}
     let finish=speech_packets(mut g,quiet)
     assert finish.len()==2 && finish[1]==SPEECH_COMMIT && !g.active
     assert speech_packets(mut g,quiet).len()==0
@@ -270,4 +290,23 @@ test "Direct speech keeps interleaved Hebrew and English independent and never d
     let good=parse_json("{\"type\":\"conversation.item.input_audio_transcription.completed\",\"item_id\":\"a\",\"transcript\":\"פתח מחשבון.\"}")
     assert speech_event(mut p,good)==speech_user("a","פתח מחשבון.",true)
     assert p.len()==0 && json_text(parse_json(SPEECH_SETUP),"type")=="session.update"
+}
+
+test "Direct speech keeps the longer end pause for long and multi-part commands" {
+    let quiet:[u8;1920]=[0;1920]
+    let sound:[u8;1920]=[0;1920]
+    for i in 0..960u64 {sound[i*2+1]=128}
+    for long in [false,true] {
+        let g=SpeechGate{}
+        for i in 0..4u64 {let _=speech_packets(mut g,sound)}
+        if long {
+            for i in 0..40u64 {let _=speech_packets(mut g,sound)}
+        } else {
+            for i in 0..7u64 {assert speech_packets(mut g,quiet).len()==1}
+            let _=speech_packets(mut g,sound)
+        }
+        for i in 0..17u64 {assert speech_packets(mut g,quiet).len()==1}
+        let finish=speech_packets(mut g,quiet)
+        assert finish.len()==2 && finish[1]==SPEECH_COMMIT && !g.active
+    }
 }

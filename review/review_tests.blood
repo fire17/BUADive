@@ -1,0 +1,23 @@
+namespace review
+test "only closed summaries for flagged runs reach review" {
+    let .Some(e)=validate("failures=1 prompts=2 slow=3 max_ms=4800 tool=quit_app\n") else {assert false;return}
+    assert e.source=="closing"
+    assert e.summary=="failures=1 prompts=2 slow=3 max_ms=4800 tool=quit_app"
+    let .Some(repeated)=validate("failures=0 prompts=2 slow=0 max_ms=9") else {assert false;return}
+    assert repeated.flagged
+    let .Some(ok)=validate("failures=0 prompts=1 slow=0 max_ms=9") else {assert false;return}
+    assert !ok.flagged
+    for suffix in ["  ","\n\n"," tool=hi"," tool=voice\nother"," tool=voice note=a"," tool=../private","-3","0.1","１２","\0"] {
+        assert validate("failures=1 prompts=2 slow=3 max_ms=4$suffix").is_none()
+    }
+    assert !digits("1.2",22) && !digits("../1",22) && !digits("",22)
+}
+
+test "accept a time ordered verification failure and refuse free text in all fields" {
+    let header="failures=1 prompts=0 slow=0 max_ms=20 tool=quit_app\n"
+    let .Some(event)=validate("${header}20 action quit_app none\n4025 failed quit_app verification_failed\n") else {assert false;return}
+    assert event.flagged && event.summary.contains("4025 failed quit_app verification_failed")
+    for bad in ["user action quit_app none","0 action user none","1 input none user","2 names none none","99 failed none other foo"] {
+        assert validate("$header$bad").is_none()
+    }
+}

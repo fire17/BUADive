@@ -87,6 +87,8 @@ fn dispatch_input(mut sh:Shell,mut s:Session,mut draft:Binding,raw:str,spoken:bo
     let correction=redirect(raw)
     let text=if correction.is_empty() {raw.clone()} else {correction.clone()}
     let id=intent(text)
+    if run_command(mut s,text) {return}
+    if !spoken {capture_begin(mut s,false)}
     if s.examples>0 && (phrase_key(text)=="close examples" || phrase_key(text)=="סגור דוגמאות") {
         s.examples=0
         s.tick+=1
@@ -109,6 +111,10 @@ fn dispatch_input(mut sh:Shell,mut s:Session,mut draft:Binding,raw:str,spoken:bo
         log(mut s,0,"Steered","Previous request retired",0)
     }
     if id=="stop" { act(mut sh,mut s,mut draft,id)?;return }
+    if s.binding.target=="Mac" && id=="task" && !s.show.busy && !s.game.active && close_action(text) is .Some(close) {
+        close_command(mut s,text,close)?
+        return
+    }
     if watch_command(mut s,text) {return}
     if s.game.active && id!="inspect" && id!="hide" {
         if id=="cancel" { game_stop(mut s.game);cancel(mut s,"Game cancelled");return }

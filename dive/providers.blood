@@ -8,6 +8,8 @@ extern service IO {
     @objc_class("NSBundle") fn bundles() -> Obj
     @objc("mainBundle") fn mainBundle(o:Obj) -> Obj
     @objc("resourcePath") fn resources(o:Obj) -> Obj
+    @objc("attributesOfFileSystemForPath:error:") fn space(o:Obj,path:Obj,error:u64)->Option<Obj>
+    @objc("unsignedLongLongValue") fn bytesFree(o:Obj)->u64
     @objc("fileExistsAtPath:") fn existsFile(o:Obj,p:Obj) -> bool
     @objc("stringByDeletingLastPathComponent") fn parent(o:Obj) -> Obj
     @objc("environment") fn env(o:Obj) -> Obj
