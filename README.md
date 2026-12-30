@@ -40,6 +40,18 @@ Use `Use mini` to try `gpt-realtime-2.1-mini`. `Use RealTalk` switches to an ins
 
 **Activity** holds the controls, provider selection, live events, Love paths and model comparison. Close it to keep working by voice or text. **Trace** keeps 240 recent events. **Inside** shows stored values. Events may contain private data.
 
+### Try the controls in 0.8
+
+Click **Examples** or say `Show examples`. Pick a row to edit it in the command field. A draft you have already typed stays in place. Use `Next`, `Previous` or `Close examples` by voice. Commands in the list are independent. Run them one at a time.
+
+1. Say `Open Clock`, then `Watch Clock`. Ask for `Select tab Stop watch`. Dive can reconcile a unique label when spacing, hyphens or case differ. A missing label can produce suggestions. It never picks an unrelated tab.
+2. Say `Actually, select tab World Clock` or `בעצם, בחר לשונית World Clock`. A correction replaces pending work. It cannot undo steps already taken. A partial interruption can temporarily hold dispatch while transcription finishes.
+3. Say `Stop watching`. A watch samples up to 32 accessible control roles and states in a single process for up to ten minutes. Changes appear on Home and in Activity. This misses many visual changes. It never streams pixels. Screen preview and sharing remain separate commands.
+
+For text selection, try `Open TextEdit and type Hello from Dive` and `Shortcut cmd+a`. Click and drag coordinates use **macOS points from the window’s top left**. For example, `Click 20 95` and `Drag 7 95 to 70 95` depend on the position of the text. TextEdit uses the app’s character offsets to verify the caret and selection. Start a selection drag on unselected text. `Move 60 95` posts motion to the target process without warping the system cursor.
+
+Gestures require explicit local commands and a supported app. Clicks cover selected Calculator keys, Clock tabs and editable fields. Drag is limited to TextEdit selection. Find and Select All shortcuts are limited to supported editors and viewers. Avoid switching documents during a command. Never assume an event marked “posted” took effect.
+
 ### Mac control
 
 A literal request can run locally, including pairs such as opening an app and searching, navigating to a named toolbar tab or reading controls. The same Love graph validates local and remote plans. For other phrasing the active model can plan a batch. Only the literal parser can discover an installed app outside the catalogue. After a launch, Dive waits for the relevant window or control to appear. An incomplete scan, an unreadable field or a plan containing only waits and done cannot establish success. A search receipt confirms the query text in the field. Check the resulting page to establish whether it found an entry.

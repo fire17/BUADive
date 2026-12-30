@@ -77,7 +77,7 @@ fn accept_proposal(mut s: Session,raw: str) needs { std.sys.Clock } fails { love
 
 fn remote_capabilities(p:Plan)->bool {
     for a in p.steps {
-        if a.tool=="open_installed" {return false}
+        if a.tool=="open_installed" || gesture_allowed(a) {return false}
     }
     true
 }

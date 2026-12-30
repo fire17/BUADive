@@ -16,7 +16,7 @@ const DIAGNOSTIC_LIMIT:u64=1048576
 
 fn diagnostic_tool(v:str) -> str {
     match v {
-        "open_installed"|"open_app"|"open_url"|"open_folder"|"click"|"search"|"list_apps"|"list_files"|"new_document"|"calculate"|
+        "pointer_move"|"pointer_click"|"pointer_drag"|"shortcut"|"open_installed"|"open_app"|"open_url"|"open_folder"|"click"|"search"|"list_apps"|"list_files"|"new_document"|"calculate"|
         "inspect_ui"|"key"|"type_text"|"wait"|"scroll"|"done"|"draw"|"toggle"|"increment"|
         "ui_tab"|"ui_chats"|"ui_map"|"ui_search"|"ui_matches"|"ui_select"|"ui_verify"|"ui_focus"|"ui_press"|
         "ui_compose"|"ui_send"|"ui_sent"|"clear"|"submit" => v.clone(),
@@ -101,7 +101,7 @@ fn diagnostic_reason(detail:str) -> str {
 }
 fn diagnostic_event(name:str) -> str {
     match name {
-        "Voice"|"Typed"|"Request"|"Proposed app"|"Proposed URL"|"Launch mismatch"|"Needs approval"|
+        "Watch started"|"Watch changed"|"Watch stopped"|"Watch waiting"|"Watch ready"|"Recovery"|"Voice"|"Typed"|"Request"|"Proposed app"|"Proposed URL"|"Launch mismatch"|"Needs approval"|
         "Unclear confirmation"|"Approved"|"Voice approval"|"Verified"|"macOS receipt"|"Listening"|"Mic off"|"Voice paused"|
         "Paused"|"Resumed"|"Cancelled"|"Stopped"|"Rejected"|"Partial"|"Complete"|"Ready"|"Provider"|
         "Validated"|"Warm session"|"Connecting"|"Binding changed"|"Swap rejected"|"XO online"|
@@ -216,7 +216,7 @@ fn diagnostic_row(mut d:Diagnostics,e:Entry) -> DiagnosticLine {
         err=diagnostic_reason(e.detail)
     } else if event=="Complete" || event=="Finished" || event=="Ready" { phase="complete" }
     else if event=="Provider" || event=="Plan" || event=="Connecting" || event=="Warm session" { phase="planning" }
-    if e.planned_by=="Local" && (event=="Stopped" || event=="Plan" || event=="Dispatch" || event=="Complete" || event=="Validated" || event=="Proposed app" || event=="Proposed URL" || event=="macOS receipt" || d.route=="contact") {
+    if event.starts_with("Watch ") || event=="Steered" || (event=="Recovery" && e.stage==4) || e.planned_by=="Local" && (event=="Stopped" || event=="Plan" || event=="Dispatch" || event=="Complete" || event=="Validated" || event=="Proposed app" || event=="Proposed URL" || event=="macOS receipt" || d.route=="contact") {
         provider="Local"
         model="Rules"
     }
@@ -383,4 +383,16 @@ test "diagnostics classify direct planner and Mac failures without exposing argu
         assert row.phase=="attempt" && row.tool==tool && row.event=="Dispatch"
         assert !std.json.encode(row).contains("PRIVATE")
     }
+}
+
+test "local recovery is distinct from provider retries in private diagnostics" {
+    let d=Diagnostics {}
+    let e=Entry{id:1,run:1,generation:1,stage:4,time_us:0,cost_us:0,event:"Recovery",detail:"PRIVATE",
+        provider:"OpenAI",model:REALTIME,target:"Mac",world:World{},planned_by:REALTIME}
+    let local=diagnostic_row(mut d,e)
+    assert local.provider=="Local" && local.model=="Rules" && !std.json.encode(local).contains("PRIVATE")
+    e.stage=1
+    assert diagnostic_row(mut d,e).provider=="OpenAI"
+    e.event="Steered"
+    assert diagnostic_row(mut d,e).provider=="Local"
 }

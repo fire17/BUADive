@@ -25,7 +25,9 @@ fn quick_plan(goal:str,last:str) -> Plan {
     }
     let key=std.text.ascii_lower_str(text)
     let a=command(text)
-    if (a.tool=="open_app" && p.steps.len()>0) || a.tool=="open_folder" || a.tool=="scroll" ||
+    let gesture=gesture_command(text)
+    if gesture_allowed(gesture) {p.steps.push(gesture.clone())}
+    else if (a.tool=="open_app" && p.steps.len()>0) || a.tool=="open_folder" || a.tool=="scroll" ||
         key=="list_apps" || key=="inspect" || key=="observe" || a.tool=="list_files" ||
         (a.tool=="open_url" && p.steps.len()==0 && text.contains("https://")) {
         p.steps.push(a.clone())

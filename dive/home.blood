@@ -44,6 +44,7 @@ fn home_draw(mut h:Home,s:Session) needs {Mac,UI,IO} {
     bold(v,left,26.0,96.0,state,13.0,if ready {TEAL} else {SUB})
     let access=access_wait(s)
     let contact=if s.job.status=="Contact" {contact_display(s.contact)} else {""}
+    if s.examples>0 {examples_draw(v,s.examples)} else {
     if access {
         box(v,84.0,87.0,252.0,45.0,0xd8f3ec,14.0)
         label(v,84.0,98.0,252.0,"Open Accessibility   ↗",16.0,TEAL,0.42,true)
@@ -77,11 +78,12 @@ fn home_draw(mut h:Home,s:Session) needs {Mac,UI,IO} {
         else if s.job.status=="Ready" && s.show.step==11 { "Try “Open PDF” or “Open project”" }
         else if error && s.notice=="Stopped" { "Type a command or start voice" }
         else if !s.notice.is_empty() { s.notice.clone() }
-        else if on { "Try “Start demo” or “Show activity”" } else { "English and Hebrew" }
+        else if on { "Say “Cancel” or “Actually, open Clock”" } else { "English and Hebrew" }
     label(v,15.0,208.0,390.0,detail,14.0,if error {RED} else {SUB},0.05,true)
-    let help=if access {if s.job.status=="Contact" {"Contact lookup resumes when access is ready"} else {"Checking automatically · Esc to cancel"}} else if !contact.is_empty() {"Only a preview in Dive"} else if check { "“Allow action” or “Cancel”" } else if frame { "“Cancel” keeps it private" }
-        else if on && !s.words.is_empty() && s.words!="Listening · HE / EN" { s.words.clone() } else if on { if s.last_voice.is_empty() { "English  ·  עברית" } else { s.last_voice.clone() } } else { "Voice uses online transcription" }
+    let help=if speech_hold(s) || (on && s.words.starts_with("Repeat")) {s.words.clone()} else if access {if s.job.status=="Contact" {"Contact lookup resumes when access is ready"} else {"Checking automatically · Esc to cancel"}} else if !contact.is_empty() {"Only a preview in Dive"} else if check { "“Allow action” or “Cancel”" } else if frame { "“Cancel” keeps it private" }
+        else if s.watch.active {s.watch.summary.clone()} else if on && !s.words.is_empty() && s.words!="Listening · HE / EN" { s.words.clone() } else if on { if s.last_voice.is_empty() { "English  ·  עברית" } else { s.last_voice.clone() } } else { "Voice uses online transcription" }
     label(v,21.0,233.0,378.0,help,13.0,tint,0.20,true)
+    }
     let tray=panel(v,rect(32.0,268.0,356.0,50.0),PAPER,15.0)
     UI.border(UI.layer(tray),1.2)
     UI.edge(UI.layer(tray),UI.cg(color(0x92bdb3)))
@@ -89,7 +91,9 @@ fn home_draw(mut h:Home,s:Session) needs {Mac,UI,IO} {
     label(v,304.0,283.0,77.0,"Send ↵",14.0,PAPER,0.40,true)
     box(v,32.0,330.0,356.0,52.0,if on || busy { DARK } else {TEAL},16.0)
     label(v,32.0,342.0,356.0,if on || busy { "■    Stop" } else { "Start voice" },18.0,PAPER,0.44,true)
-    label(v,15.0,400.0,390.0,if on || busy { "Esc   Stop       ·       ⌘ I   Activity" } else { "↵   Send       ·       ⌘ I   Activity" },12.0,SUB,0.18,true)
+    label(v,34.0,400.0,112.0,if on || busy || s.watch.active {"Esc  Stop"} else {"↵  Send"},12.0,SUB,0.18,true)
+    if !busy && !access {label(v,149.0,400.0,122.0,if s.examples>0 {"Close examples"} else {"Examples"},13.0,TEAL,0.36,true)}
+    label(v,272.0,400.0,116.0,"⌘ I  Activity",13.0,TEAL,0.36,true)
 }
 
 fn home_hit(p:Point) -> str {
@@ -97,7 +101,13 @@ fn home_hit(p:Point) -> str {
     if p.x>=84.0 && p.x<=336.0 && y>=87.0 && y<132.0 {return "access"}
     if p.x>=304.0 && p.x<=381.0 && y>=275.0 && y<=311.0 { return "sendTyped" }
     if p.x>=32.0 && p.x<=388.0 && y>=330.0 && y<=382.0 { return "toggleVoice" }
-    if y>=394.0 && y<432.0 && p.x>206.0 && p.x<356.0 { return "inspector" }
+    if y>=394.0 && y<432.0 {
+        if p.x>=149.0 && p.x<=271.0 {return "examples"}
+        if p.x>271.0 && p.x<=388.0 {return "inspector"}
+        if p.x>=34.0 && p.x<=146.0 {return "primaryHint"}
+    }
+    if p.x>=275.0 && p.x<=387.0 && y>=58.0 && y<95.0 {return "moreExamples"}
+    if p.x>=32.0 && p.x<=388.0 && y>=96.0 && y<216.0 {return "example${((y-96.0)/40.0).to_u64()}"}
     ""
 }
 fn home_key(key:u16) -> str {
@@ -226,12 +236,13 @@ fn simple(dir:str,fixture:str) needs { IO,UI,Mac,Desk,Pixels,Alert,std.sys.Clock
             }
             if s.speech.len()==0 { break }
         }
-        if s.game.active { game_tick(mut s) }
-        if s.show.busy || s.show.music.len()>0 {
+        if s.watch.active {watch_tick(mut s)}
+        if !speech_hold(s) && s.game.active { game_tick(mut s) }
+        if !speech_hold(s) && (s.show.busy || s.show.music.len()>0) {
             let ok=try { project_tick(mut s)?;true } catch { _=>false }
             if !ok { end_show(mut s,"Stopped","Project file error")? }
         }
-        if !s.show.busy {
+        if !s.show.busy && !speech_hold(s) {
             for step in 0..34u64 {
                 advance(mut s)?
                 if s.job.status!="Running" || s.job.paused || s.job.due>now() || s.binding.target!="Studio" { break }
@@ -253,10 +264,24 @@ fn simple(dir:str,fixture:str) needs { IO,UI,Mac,Desk,Pixels,Alert,std.sys.Clock
             break
         }
         let delay=if access_wait(s) && s.speech.len()==0 && !s.show.busy && !s.game.active {0.25} else if s.job.status=="Contact" && s.speech.len()==0 {if contact_display(s.contact).is_empty() {0.035} else {0.25}} else if fixtureRun || s.game.active || s.speech.len()>0 || s.job.status=="Planning" || s.job.status=="Launching" || (s.show.busy && !s.show.hold && s.show.step!=21) || (s.job.status=="Running" && !s.job.paused) {0.016}
-            else if s.dest.deadline!=0 {0.055} else if s.planner.len()>0 || s.show.music.len()>0 {0.140} else {3600.0}
+            else if s.dest.deadline!=0 {0.055} else if s.watch.active || s.planner.len()>0 || s.show.music.len()>0 {0.140} else {3600.0}
         if UI.event(sh.app,std.u64.MAX,UI.after(UI.dates(),delay),mode,true) is .Some(e) {
             let id=window_action(h,sh,e)
             if id=="quit" || (fixtureRun && id=="stop") { break }
+            if id=="primaryHint" {id=if s.watch.active || s.speech.len()>0 || active(s.job) || s.game.active || s.show.busy {"stop"} else {"sendTyped"}}
+            if id=="examples" {
+                if !active(s.job) && !s.show.busy && !s.game.active && !access_wait(s) {
+                    s.examples=if s.examples==0 {1u64} else {0u64}
+                    s.tick+=1
+                }
+                continue
+            }
+            if s.examples>0 && id=="moreExamples" {s.examples=example_step(s.examples,"next");s.tick+=1;continue}
+            if s.examples>0 && (id.starts_with("example") || id=="access") {
+                pick_example(h,mut s,if id=="access" {0u64} else {std.text.parse_u64(id[7..id.len]) ?? 3})
+                continue
+            }
+            if id=="stop" || id=="toggleVoice" {s.examples=0}
             if id=="access" {
                 if access_wait(s) && !fixtureRun {show_access(mut s,true)}
                 continue

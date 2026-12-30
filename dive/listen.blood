@@ -10,6 +10,9 @@ struct Listening {
     latest: str = ""
     recent: Vec<str> = []
     partials: u64 = 0
+    hold_until:u64=0
+    review_token:str=""
+    spent:Vec<str>=[]
 }
 fn listen_ready(s:Session) -> bool {
     s.speech.len()>0 && s.ears.open && !s.ears.recovering
@@ -109,6 +112,67 @@ fn heard(mut ear:Listening, row:std.json.Value, mut words:str) -> str {
     text
 }
 
+// Pause between actions while a hypothesis is forming. An incomplete
+// utterance never becomes an action, even when the hold expires.
+fn speech_hold(s:Session)->bool {
+    listen_ready(s) && s.ears.hold_until!=0
+}
+fn speech_retire(mut ear:Listening) {
+    if !ear.latest.is_empty() {
+        if ear.recent.len()>=64 {let _=ear.recent.remove(0) ?? return}
+        ear.recent.push(ear.latest.clone())
+    }
+    ear.latest=""
+    ear.hold_until=0
+    ear.review_token=""
+}
+fn speech_permission(text:str)->bool {
+    let key=intent(text)
+    key=="approve" || key=="share" || key=="transmit" || send_phrase(text)
+}
+fn speech_context(s:Session)->str {
+    if s.job.paused {return ""}
+    let kind=if s.job.status=="Review" && !s.job.approved {"review"}
+        else if s.job.status=="Observe" {"labels"}
+        else if s.job.status=="Contact" && s.contact.step=="preview" && !s.contact.submitted {"message"}
+        else if s.show.step==21 && s.show.busy && !s.show.hold {"frame"}
+        else {""}
+    if kind.is_empty() {return ""}
+    "$kind/${s.generation}/${s.run}/${s.job.at}/${s.job.round}/${s.dest.pid}/${s.contact.until}"
+}
+// Require the same review to have been present when the user began
+// speaking. A delayed final cannot grant permission to a later request.
+fn speech_input(mut ear:Listening,row:std.json.Value,mut words:str,at:u64,context:str)->str {
+    let id=string(row,"id")
+    if !ear.open || ear.recovering || id.is_empty() || id.len>256 {return ""}
+    for prior in ear.spent {if prior==id {return ""}}
+    let before=ear.partials
+    let prior=ear.latest.clone()
+    let token=ear.review_token.clone()
+    let text=heard(mut ear,row,mut words)
+    if ear.partials!=before {
+        if prior!=id && !prior.is_empty() {
+            // The newest utterance takes precedence if two turns overlap.
+            ear.latest=prior.clone()
+            speech_retire(mut ear)
+            ear.latest=id.clone()
+        }
+        if !words.is_empty() {
+            if ear.hold_until==0 {ear.review_token=context.clone()}
+            ear.hold_until=at+4000000
+        }
+        return ""
+    }
+    if ear.latest.is_empty() {ear.hold_until=0;ear.review_token=""}
+    if text.is_empty() || !speech_permission(text) {return text.clone()}
+    if id!=prior || token.is_empty() || token!=context || ear.spent.len()>=512 {
+        words="Repeat the confirmation or type it"
+        return ""
+    }
+    ear.spent.push(id.clone())
+    text
+}
+
 fn listen_poll(mut s:Session) -> Vec<str> needs { IO, UI, std.sys.Clock } {
     let finals:Vec<str>=[]
     if s.speech.len()==0 { return finals }
@@ -118,6 +182,11 @@ fn listen_poll(mut s:Session) -> Vec<str> needs { IO, UI, std.sys.Clock } {
         return []
     }
     let at=now()
+    if s.ears.hold_until!=0 && at>=s.ears.hold_until {
+        speech_retire(mut s.ears)
+        s.words="Speech timed out · say it again"
+        s.tick+=1
+    }
     for line in lines(mut s.speech[0]) {
         let row=decoded(line)
         let kind=string(row,"is")
@@ -148,6 +217,8 @@ fn listen_poll(mut s:Session) -> Vec<str> needs { IO, UI, std.sys.Clock } {
             let msg=std.text.ascii_lower_str(string(row,"text"))
             if member(row,"fatal").as_bool()==.Some(false) && (msg.contains("trying again") || msg.contains("starting again") || msg.contains("reopening")) {
                 if s.ears.deadline==0 { s.ears.deadline=at+20000000 }
+                speech_retire(mut s.ears)
+                finals=[]
                 s.ears.recovering=true
                 s.words="Reconnecting…"
                 s.tick+=1
@@ -163,7 +234,8 @@ fn listen_poll(mut s:Session) -> Vec<str> needs { IO, UI, std.sys.Clock } {
             let was=s.ears.open
             s.ears.open=member(row,"open").as_bool()==.Some(true)
             s.ears.level=0.0
-            s.ears.latest=""
+            speech_retire(mut s.ears)
+            if !s.ears.open {finals=[]}
             let reason=string(row,"why")
             if s.ears.open {
                 s.ears.deadline=0
@@ -184,7 +256,8 @@ fn listen_poll(mut s:Session) -> Vec<str> needs { IO, UI, std.sys.Clock } {
             let v=member(row,"v").as_f64() ?? 0.0
             if v>=0.0 && v<=1.0 && v!=s.ears.level { s.ears.level=v; s.tick+=1 }
         } else if kind=="user" {
-            let text=heard(mut s.ears,row,mut s.words)
+            let context=speech_context(s)
+            let text=speech_input(mut s.ears,row,mut s.words,at,context)
             if !text.is_empty() { finals.push(text.clone()) }
             s.tick+=1
         }
@@ -238,10 +311,12 @@ fn safe_batch(phrases:Vec<str>) -> Vec<str> {
     let cancel_phrase=""
     let out:Vec<str>=[]
     for phrase in phrases {
-        let key=intent(phrase)
+        let correction=redirect(phrase)
+        let key=if correction.is_empty() {intent(phrase)} else {intent(correction)}
         if key=="stop" { return [phrase.clone()] }
         if key=="cancel" { cancel_phrase=phrase.clone() }
-        let permission=key=="approve" || key=="share" || key=="transmit" || send_phrase(phrase)
+        if !correction.is_empty() {out=[]}
+        let permission=speech_permission(phrase)
         if !permission || phrases.len()==1 { out.push(phrase.clone()) }
     }
     if !cancel_phrase.is_empty() { return [cancel_phrase.clone()] }

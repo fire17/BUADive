@@ -3,6 +3,16 @@ namespace dive
 // Bind input to a verified process. The session checks each tool's review
 // policy before dispatch. No arbitrary paths, interpreter or clipboard reads.
 extern service Desk {
+    @objc("isActive") fn activeApp(o:Obj)->bool
+    fn position(kind:u32,mut p:Point)->Option<Obj> = "AXValueCreate"
+    fn spanValue(kind:u32,mut r:TextSpan)->Option<Obj> = "AXValueCreate"
+    fn spanRead(o:Obj,kind:u32,mut r:TextSpan)->bool = "AXValueGetValue"
+    fn parameter(item:Obj,key:Obj,value:Obj,mut raw:u64)->i32 = "AXUIElementCopyParameterizedAttributeValue"
+    @objc("longLongValue") fn integer(o:Obj)->i64
+    fn axValueId()->u64 = "AXValueGetTypeID"
+    fn axPoint(o:Obj,kind:u32,mut p:Point)->bool = "AXValueGetValue"
+    fn hitAt(o:Obj,x:f32,y:f32,mut raw:u64)->i32 = "AXUIElementCopyElementAtPosition"
+    fn mouse(source:u64,kind:u32,move p:Point,button:u32)->Option<Obj> = "CGEventCreateMouseEvent"
     fn flags(event:Obj,bits:u64) = "CGEventSetFlags"
     @objc("fileURLWithPath:") fn fileURL(o:Obj,p:Obj)->Obj
     @objc("path") fn urlPath(o:Obj)->Option<Obj>
@@ -210,6 +220,7 @@ fn os_action(mut dest: MacState, a: Action) -> str needs { Desk, Mac, UI, IO, st
     if !Desk.trusted() { return MAC_BLOCK }
     let .Some(app) = running(dest.name) else { return "Blocked · use open <app> first" }
     if dest.pid == 0 || Desk.pid(app) != dest.pid { return "Blocked · target changed, reopen it" }
+    if gesture_allowed(a) {return gesture_action(dest,a)}
     if a.tool=="type_text" {return editor_type(dest,a.arg)}
     if a.tool=="new_document" {return editor_new(mut dest)}
     if a.tool=="calculate" {return calculator(dest,a.arg)}

@@ -76,6 +76,7 @@ fn studio(a: Action) -> bool {
 }
 
 fn desktop(a: Action) -> bool {
+    if gesture_allowed(a) {return true}
     match a.tool {
         "open_app" => !app_name(a.arg).is_empty(),
         "open_url" => a.arg.starts_with("https://") && a.arg.len > 8 && !a.arg.contains(" ") && !a.arg.contains("@"),

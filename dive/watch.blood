@@ -1,0 +1,198 @@
+namespace dive
+
+// A watch belongs to a single verified process. It observes a small structural
+// sample, never the contents of a field, document, conversation or web page.
+struct Watch {
+    active:bool=false, name:str="", pid:i32=0, changes:u64=0, summary:str=""
+    due:u64=0, expires:u64=0, missing:u64=0, last:str="", samples:u64=0
+}
+struct WatchScan {
+    keys:Obj, until:u64, seen:u64=0, valid:bool=true, pattern:str=""
+}
+
+fn watch_request(text:str) -> str {
+    let key=phrase_key(text)
+    match key {
+        "stop watching"|"stop watch"|"end watch"|"הפסק מעקב"|"עצור מעקב"|"תפסיק לעקוב" => return "@stop",
+        "watch"|"watch app"|"watch this app"|"watch this window"|"watch current app"|"start watching"|
+        "עקוב"|"עקוב אחרי החלון"|"עקוב אחרי האפליקציה"|"תעקוב אחרי האפליקציה" => return "@current",
+        _=>{}
+    }
+    for prefix in ["watch ","monitor app ","עקוב אחרי ","תעקוב אחרי "] {
+        if key.starts_with(prefix) {
+            let name=key[prefix.len..key.len].trim()
+            if !installed_leaf(name) {return "@invalid"}
+            return name.clone()
+        }
+    }
+    ""
+}
+
+fn watch_app(request:str,dest:MacState) -> str needs {Desk,Mac} {
+    if request=="@current" {return dest.name.clone()}
+    if request=="@invalid" {return ""}
+    let name=launch_name(request)
+    if !name.is_empty() {return name.clone()}
+    if !dest.name.is_empty() && std.text.ascii_lower_str(dest.name)==request {return dest.name.clone()}
+    // Resolve a literal app name outside the catalogue from running apps.
+    // running() separately checks its path, registered bundle and uniqueness.
+    let apps=Desk.apps(workspace())
+    for i in 0..Desk.count(apps) {
+        let app=Desk.at(apps,i)
+        if Desk.policy(app)==0 && Desk.name(app) is .Some(raw) {
+            let label=unpack(raw)
+            if std.text.ascii_lower_str(label)==request && installed_guard(label,"") {return label.clone()}
+        }
+    }
+    ""
+}
+
+fn watch_stop(mut s:Session,reason:str) needs {std.sys.Clock} {
+    if !s.watch.active {return}
+    s.watch=Watch{}
+    if !active(s.job) && !s.show.busy && !s.game.active {s.notice=reason.clone()}
+    log(mut s,4,"Watch stopped",reason,0)
+}
+fn watch_command(mut s:Session,text:str) -> bool needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    let request=watch_request(text)
+    if request.is_empty() {return false}
+    if request=="@stop" {
+        if s.watch.active {watch_stop(mut s,"Watch stopped")}
+        else {s.notice="No active watch";s.tick+=1}
+        return true
+    }
+    if s.binding.target!="Mac" || active(s.job) || s.show.busy || s.game.active {
+        s.notice="Finish the Mac task before watching";s.tick+=1;return true
+    }
+    if !Desk.trusted() {s.notice="Check Accessibility before watching";s.tick+=1;return true}
+    let name=watch_app(request,s.dest)
+    if name.is_empty() {s.notice="Open an app, then say “Watch this app”";s.tick+=1;return true}
+    let .Some(app)=running(name) else {s.notice="Open the app before watching";s.tick+=1;return true}
+    let pid=Desk.pid(app)
+    if pid<=0 || (request=="@current" && pid!=s.dest.pid) {
+        s.notice="App changed · reopen before watching";s.tick+=1;return true
+    }
+    if s.watch.active {watch_stop(mut s,"Switched watch")}
+    s.watch=Watch{active:true,name:name.clone(),pid,expires:now()+600000000,summary:"Watching $name · local only"}
+    s.notice="Watching for 10 min · “Stop watching”"
+    log(mut s,4,"Watch started","Local controls · $name",0)
+    true
+}
+
+// Only numeric role classes enter the change signature. Even a nonstandard
+// application returning arbitrary strings for AXRole cannot leak its content.
+fn watch_role(role:str) -> u64 {
+    match role {
+        "AXWindow"=>1,"AXToolbar"=>2,"AXGroup"=>3,"AXTabGroup"|"AXRadioGroup"=>4,
+        "AXSplitGroup"=>5,"AXSheet"=>6,"AXScrollArea"=>7,"AXButton"=>8,
+        "AXRadioButton"=>9,"AXCheckBox"=>10,"AXMenuButton"|"AXPopUpButton"=>11,
+        "AXTextArea"|"AXTextField"|"AXComboBox"=>12,"AXStaticText"=>13,
+        "AXTable"|"AXList"|"AXOutline"=>14,"AXWebArea"=>15,_=>0
+    }
+}
+fn watch_walk(mut scan:WatchScan,item:Obj,depth:u64) needs {Desk,Mac,std.sys.Clock} {
+    if !scan.valid || scan.seen>=32 {return}
+    if now()>=scan.until {scan.valid=false;return}
+    let ptr=0u64
+    if Desk.batch(item,scan.keys,0,mut ptr)!=0 || ptr==0 {scan.valid=false;return}
+    let info=Obj{raw:ptr}
+    defer Desk.release(info)
+    if Desk.count(info)!=6 {scan.valid=false;return}
+    scan.seen+=1
+    if ax_meta(info,1)=="AXSecureTextField" || ax_flag(info,2,false) {return}
+    let role=watch_role(ax_meta(info,0))
+    let enabled=ax_flag(info,3,true)
+    let focused=ax_flag(info,4,false)
+    let selected=ax_flag(info,5,false)
+    if (role==9 || role==10) && now()<scan.until {selected=tab_active(item)}
+    scan.pattern.push("$depth/$role/$enabled/$focused/$selected;")
+    if depth>=3 || role==0 || role>6 || scan.seen>=32 {return}
+    let .Some(kids)=attr(item,"AXChildren") else {return}
+    defer Desk.release(kids)
+    if Desk.typeOf(kids)!=Desk.arrayId() {return}
+    let n=Desk.count(kids)
+    scan.pattern.push("[$n]")
+    for i in 0..n {
+        if !scan.valid || scan.seen>=32 {break}
+        watch_walk(mut scan,Desk.at(kids,i),depth+1)
+    }
+}
+fn watch_sample(pid:i32) -> str needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    let root=Desk.application(pid)
+    defer Desk.release(root)
+    let _=Desk.limit(root,0.025)
+    let .Some(win)=attr(root,"AXFocusedWindow") else {return ""}
+    defer Desk.release(win)
+    let keys=Mac.auto(UI.create(IO.array()))
+    for key in ["AXRole","AXSubrole","AXHidden","AXEnabled","AXFocused","AXSelected"] {IO.append(keys,ns(key))}
+    let scan=WatchScan{keys,until:now()+80000}
+    watch_walk(mut scan,win,0)
+    if !scan.valid || !ax_same(root,"AXFocusedWindow",win) {return ""}
+    scan.pattern.clone()
+}
+
+// Misses are not changes. A transiently unavailable window must never erase
+// the previous baseline or be interpreted as completion of an action.
+fn watch_update(mut w:Watch,sample:str) -> str {
+    if sample.is_empty() {
+        w.missing+=1
+        if w.missing==3 {
+            w.summary="Watching ${w.name} · waiting for window"
+            return "Watch waiting"
+        }
+        return ""
+    }
+    let recovered=w.missing>=3
+    w.missing=0
+    w.samples+=1
+    let first=w.last.is_empty()
+    let changed=!first && w.last!=sample
+    if !first && !changed && !recovered {return ""}
+    if changed {w.changes+=1}
+    w.last=sample.clone()
+    let count=if w.changes==1 {"1 change"} else {"${w.changes} changes"}
+    w.summary="Watching ${w.name} · $count"
+    if changed {"Watch changed"} else {"Watch ready"}
+}
+fn watch_tick(mut s:Session) needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    if !s.watch.active {return}
+    let t=now()
+    if t<s.watch.due {return}
+    if t>=s.watch.expires {watch_stop(mut s,"Watch ended after 10 minutes");return}
+    if s.binding.target!="Mac" || !Desk.trusted() {watch_stop(mut s,"Watch stopped · check Mac access");return}
+    let .Some(app)=running(s.watch.name) else {watch_stop(mut s,"Watch ended · app closed");return}
+    if Desk.pid(app)!=s.watch.pid {watch_stop(mut s,"Watch ended · process changed");return}
+    let sample=watch_sample(s.watch.pid)
+    let elapsed=now()-t
+    s.watch.due=now()+(if sample.is_empty() || elapsed>40000 {750000u64} else {325000u64})
+    let event=watch_update(mut s.watch,sample)
+    if s.watch.missing>=15 {watch_stop(mut s,"Watch stopped · window unavailable");return}
+    if !event.is_empty() {
+        let detail=s.watch.summary.clone()
+        log(mut s,4,event,detail,elapsed)
+    }
+}
+
+test "watch parsing keeps unrelated commands and private paths out" {
+    assert watch_request("Watch Clock.")=="clock"
+    assert watch_request("עקוב אחרי המחשבון")=="המחשבון"
+    assert watch_request("Watch this app")=="@current"
+    assert watch_request("Stop watching!")=="@stop"
+    assert watch_request("Watch /tmp/example")=="@invalid"
+    assert watch_request("Do not watch Clock")==""
+    assert watch_request("Open Clock")==""
+    assert watch_role("Private text")==0
+}
+test "watch transitions count real changes and survive lost samples" {
+    let watch=Watch{name:"Clock",active:true}
+    assert watch_update(mut watch,"a")=="Watch ready"
+    assert watch_update(mut watch,"a")==""
+    assert watch_update(mut watch,"")==""
+    assert watch_update(mut watch,"")==""
+    assert watch_update(mut watch,"")=="Watch waiting"
+    assert watch_update(mut watch,"a")=="Watch ready"
+    assert watch.changes==0
+    assert watch_update(mut watch,"b")=="Watch changed"
+    assert watch_update(mut watch,"b")==""
+    assert watch.changes==1 && watch.samples==5 && watch.summary.ends_with("1 change")
+}

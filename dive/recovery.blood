@@ -1,0 +1,91 @@
+namespace dive
+
+// The planner may correct a rejected proposal once, before any effect. Only
+// the original task goes back to the provider. Never attach a raw reply,
+// observed labels, or a receipt from another process.
+fn retryable(s:Session) -> bool {
+    s.binding.target=="Mac" && s.binding.provider=="OpenAI" &&
+    s.job.status=="Rejected" && s.job.at==0 && s.job.round==0 &&
+    !s.job.literal && !s.job.repaired && !s.job.goal.is_empty() &&
+    s.notice=="Invalid plan · no tools dispatched"
+}
+fn repair_plan(mut s:Session) -> bool needs {IO,std.sys.Clock} {
+    if !retryable(s) || s.planner.len()!=1 || s.planner[0].phase!=14 {return false}
+    let question=prompt("Mac",s.job.goal,s.world)
+    question.push("\nYour last proposal was invalid and nothing ran. Propose a corrected batch once. Use tool and arg strings for every step. No placeholders or unlisted tools. If unsupported use done alone.")
+    if !rt_turn(mut s.planner[0],question) {return false}
+    s.job.repaired=true
+    s.job.status="Planning"
+    s.notice="Checking the plan again"
+    log(mut s,1,"Recovery","Correcting an invalid proposal before dispatch",0)
+    true
+}
+
+fn tab_key(value:str)->str {
+    std.text.ascii_lower_str(ax_clean(value)).replace(" ","").replace("-","").replace("־","")
+}
+fn reconcile_tab(wanted:str,choices:Vec<str>)->str {
+    let key=tab_key(wanted)
+    if key.is_empty() {return ""}
+    let hit=""
+    for item in choices {
+        if tab_key(item)!=key {continue}
+        if !hit.is_empty() {return ""}
+        hit=item.clone()
+    }
+    hit
+}
+// No previous step is replayed. Repair only an unpressed navigation
+// control on the same PID and verify it anew in the normal tab handler.
+fn repair_tab(mut s:Session,a:Action,value:str) -> bool needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    if s.binding.target!="Mac" || a.tool!="ui_tab" || s.job.tab_retry || s.job.attempt<1 ||
+        !value.starts_with("Pending · No match among") || s.dest.pid<=0 || s.dest.name=="WhatsApp" {return false}
+    let read=ax_dispatch(s.dest,action("ui_map",""))
+    let controls=std.json.decode<Vec<AxControl>>(read) ?? return false
+    let names:Vec<str>=[]
+    for c in controls {if c.role=="AXRadioButton" && !c.label.is_empty() {names.push(c.label.clone())}}
+    if names.len()==0 {return false}
+    s.job.tab_retry=true
+    let label=reconcile_tab(a.arg,names)
+    if label.is_empty() || label==a.arg {
+        let examples=""
+        for n in names {
+            if examples.len+n.len>50 {break}
+            if !examples.is_empty() {examples.push(" · ")}
+            examples.push(n)
+        }
+        if !examples.is_empty() {s.job.suggestion="Try $examples"}
+        return false
+    }
+    // Keep the original validated tool and argument. The resolver is
+    // local and the subsequent scan must find a single exact label.
+    s.job.resolved_tab=label.clone()
+    s.job.due=now()
+    s.notice="Found $label · checking selection"
+    log(mut s,4,"Recovery","Matched a unique tab in the current window",0)
+    true
+}
+
+test "tab recovery requires a single matching label and never guesses a different word" {
+    assert reconcile_tab("Stop watch",["World Clock","Stopwatch"])=="Stopwatch"
+    assert reconcile_tab("world-clock",["World Clock","Stopwatch"])=="World Clock"
+    assert reconcile_tab("Settings",["Alarms","Stopwatch"])==""
+    assert reconcile_tab("Test",["Test","Te-st"])==""
+}
+test "repair cannot replay effects, authorization, or an earlier observation" {
+    provide {std.sys.Host} {
+        let s=begin("")?
+        s.binding.target="Mac"
+        s.job=Agenda{goal:"Open Clock",status:"Rejected"}
+        s.notice="Invalid plan · no tools dispatched"
+        assert retryable(s)
+        s.job.repaired=true
+        assert !retryable(s)
+        s.job.repaired=false
+        s.job.round=1
+        assert !retryable(s)
+        s.job.round=0
+        s.job.at=1
+        assert !retryable(s)
+    }
+}

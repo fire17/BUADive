@@ -30,6 +30,26 @@ The [voice setup](https://github.com/AliSharjeell/BUADive/blob/27cbdc7308e19c7ef
 | Codex | `gpt-6.3-astra` | 3,930 | 7,337 |
 | Antigravity | `gemini-4-neon` | 4,451 | 8,359 |
 
+## Native desktop trials in 0.8.0
+
+The following single trials used the signed arm64 app on the development Mac. Times cover Dive’s typed request through its completion event or direct launch receipt. They exclude speech, typing and the separate inspection of the target app. Some processes were already running.
+
+| Task | Observation | Elapsed |
+| --- | --- | ---: |
+| Hebrew arithmetic | Both Calculator and Dive showed 703 for 37 × 19 | 609 ms |
+| New TextEdit document | Exact test string read back | 1.22 s |
+| Select text by two points | TextEdit exposed the expected substring. Clicking then collapsed it | 126 ms and 86 ms |
+| Calculator click by position | Verified digit 7 on the display | 176 ms |
+| Free-form Calculator → Clock → Stopwatch | Direct plan took 2.12 s. Both launch receipts were recorded and the Start button remained available | 2.69 s |
+| Dictionary discovery and search | Query verified in the field | 378 ms |
+| Hebrew native WhatsApp launch | Requested, proposed and observed WhatsApp. Native bundle running | 171 ms |
+
+The Clock watch reported a tab change. A missing tab produced suggestions. In the final package the local resolver matched “Stop-watch” to Stopwatch in a 456 ms task. A Hebrew correction returned to World Clock in 182 ms. The local log attributed recovery and steering to Local. Activity opened and closed without consuming a typed draft. The same session could select mini, RealTalk and direct. The optional adapter also returned a valid Calculator proposal in a separate test.
+
+An exported source tree with a fresh build cache passed 82 Dive tests and 7 DiveLink tests. Both release executables built and the integration checks passed. The signed app retained its designated requirement and reported Mac control enabled after relaunch. A recording with two Hebrew commands exercised transcription and the demo. Without development tool path overrides, the final package reached Ready 7.90 seconds after the creative brief. The output included a 43-mesh GLB, editable drawing, comparison, five-paragraph PDF and DOCX.
+
+Limitations include single-process structural observation, restricted gestures, a scripted cottage workflow and incomplete coverage of arbitrary applications. No current test established first-time user discovery without instructions, speech interruption on a live hardware microphone, live message delivery or speed parity with the Windows video.
+
 ## Native desktop trials in 0.7.0
 
 These are single runs on a Mac during development of the signed 0.7.0 build. Timings come from Dive’s request and completion events for typed commands. They include planning and native dispatch. They exclude dictation and independent checks of the target windows. No test here measured parity across arbitrary apps or compared two runs of the same video.

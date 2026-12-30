@@ -6,6 +6,7 @@ struct Entry {
     event: str, detail: str, provider: str, model: str, target: str, world: World, planned_by: str
 }
 struct Agenda {
+    repaired:bool=false, tab_retry:bool=false, resolved_tab:str="", suggestion:str=""
     retry_until:u64=0, outcome:str="", literal:bool=false
     access_until:u64=0
     suspended_dest:MacState = MacState {}
@@ -14,6 +15,8 @@ struct Agenda {
     attempt:u64=0, round: u64 = 0, inspected_pid: i32 = 0
 }
 struct Session {
+    examples:u64=0
+    watch:Watch=Watch{}
     contact:Contact=Contact{}
     diagnostics: Diagnostics = Diagnostics {}
     game:MatchBot=MatchBot {}
@@ -287,6 +290,7 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
             let raw=s.planner[0].answer.clone()
             if !live_provider(s.binding) { close_worker(mut s.planner) }
             accept_proposal(mut s,raw)?
+            if repair_plan(mut s) {return}
         } else if !result.is_empty() { fail_job(mut s,result) }
         if s.probation && (s.job.status=="Rejected" || s.job.status=="Stopped") {
             restore_binding(mut s)?
@@ -346,7 +350,7 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
     }
     let draft=s.dest.name=="TextEdit" && !s.dest.fresh_title.is_empty() && requested_app(s.job.goal,"TextEdit") && a.tool=="type_text" && s.job.at>0 &&
         s.job.plan.steps[s.job.at-1].tool=="new_document" && (s.job.goal.ends_with(a.arg) || s.job.goal.contains(q(a.arg)))
-    if s.binding.target == "Mac" && !draft && !s.job.approved && needs_review(a,s.job.goal) {
+    if s.binding.target == "Mac" && !(s.job.literal && gesture_allowed(a)) && !draft && !s.job.approved && needs_review(a,s.job.goal) {
         s.job.status = "Review"
         s.notice = "Review ${a.tool} · ${a.arg}"
         log(mut s,2,"Needs approval","${a.tool}   ${a.arg}",0)
@@ -354,10 +358,12 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
     }
     let start = now()
     let before = s.world.clone()
-    let value = if s.binding.target == "Studio" { perform(mut s.world,a) } else { os_action(mut s.dest,a) }
+    let actual=if a.tool=="ui_tab" && !s.job.resolved_tab.is_empty() {action("ui_tab",s.job.resolved_tab)} else {a.clone()}
+    let value = if s.binding.target == "Studio" { perform(mut s.world,a) } else { os_action(mut s.dest,actual) }
     if value.starts_with("Pending · ") {
+        if repair_tab(mut s,a,value) {return}
         if s.job.attempt==0 {
-            s.job.retry_until=now()+(if a.tool=="ui_tab" && value.contains("named tabs") {1200000u64} else {10000000u64})
+            s.job.retry_until=now()+(if gesture_allowed(a) || (a.tool=="ui_tab" && value.contains("named tabs")) {1200000u64} else {10000000u64})
             s.notice=value[11..value.len].clone()
             log(mut s,3,a.tool,"Waiting for UI",now()-start)
         }
@@ -366,7 +372,9 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
             s.tick+=1
         }
         if now()>=s.job.retry_until || s.job.attempt>=90 {
+            let hint=s.job.suggestion.clone()
             fail_job(mut s,"Timeout · ${value[11..value.len]}")
+            if !hint.is_empty() {s.notice=hint.clone()}
             return
         }
         s.job.attempt+=1
@@ -375,6 +383,9 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
     }
     s.job.approved=false
     s.job.attempt=0
+    s.job.tab_retry=false
+    s.job.resolved_tab=""
+    s.job.suggestion=""
     let us = now()-start
     s.prior_us = us
     s.job.at += 1

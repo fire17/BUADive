@@ -65,3 +65,55 @@ test "spoken commands route to the isolated games in both languages" {
     assert intent("Play Krillion.")=="krillion"
     assert intent("Stop listening.")=="stop"
 }
+
+test "speech holds only between actions and a retired hypothesis cannot run late" {
+    let mic=Listening{open:true}
+    let words=""
+    assert speech_input(mut mic,utterance("a","Open",false),mut words,11,"")==""
+    assert mic.hold_until==4000011
+    assert speech_input(mut mic,utterance("b","בעצם",false),mut words,41,"")==""
+    assert speech_input(mut mic,utterance("a","Open Calendar",true),mut words,42,"")==""
+    assert words=="בעצם" && mic.hold_until==4000041
+    assert speech_input(mut mic,utterance("b","בעצם, פתח מחשבון",true),mut words,43,"")=="בעצם, פתח מחשבון"
+    assert mic.hold_until==0 && words.is_empty()
+    assert speech_input(mut mic,utterance("c","swap",false),mut words,44,"")==""
+    speech_retire(mut mic)
+    assert speech_input(mut mic,utterance("c","switch to local",true),mut words,45,"")==""
+    assert mic.hold_until==0
+}
+test "a confirmation must start and finish on the same review and remains single use" {
+    let mic=Listening{open:true}
+    let words=""
+    assert speech_input(mut mic,utterance("a","approve once",true),mut words,1,"review/1")==""
+    assert speech_input(mut mic,utterance("b","שלח",false),mut words,2,"")==""
+    assert speech_input(mut mic,utterance("b","שלח עכשיו",true),mut words,3,"message/1")==""
+    assert speech_input(mut mic,utterance("c","share",false),mut words,4,"frame/3")==""
+    assert speech_input(mut mic,utterance("c","share frame",true),mut words,5,"frame/4")==""
+    assert speech_input(mut mic,utterance("d","share",false),mut words,6,"labels/5")==""
+    assert speech_input(mut mic,utterance("d","share labels",true),mut words,7,"labels/5")=="share labels"
+    for i in 0..65u64 {
+        assert speech_input(mut mic,utterance("normal-$i","hello",true),mut words,8+i,"")=="hello"
+    }
+    assert speech_input(mut mic,utterance("d","share",false),mut words,99,"labels/6")==""
+    assert speech_input(mut mic,utterance("d","share labels",true),mut words,100,"labels/6")==""
+    assert mic.hold_until==0
+}
+
+test "natural bilingual interruptions retain literal spelling and cannot authorize actions" {
+    assert intent("Please stop!")=="stop"
+    assert intent("תעצור הכל.")=="stop"
+    assert intent("Never mind.")=="cancel"
+    assert intent("תבטל את זה.")=="cancel"
+    assert intent("חכה רגע.")=="pause"
+    assert intent("keep going")=="resume"
+    assert redirect("Actually, Open TextEdit and type MiXeD")=="Open TextEdit and type MiXeD"
+    assert redirect("Cancel that, open Calendar instead.")=="open Calendar"
+    assert redirect("Actually, Open TextEdit and type Keep this instead")=="Open TextEdit and type Keep this instead"
+    assert safe_batch(["Actually, stop","open Finder"])==["Actually, stop"]
+    assert redirect("בעצם, פתח מחשבון")=="פתח מחשבון"
+    assert redirect("במקום זה תפתח את השעון")=="תפתח את השעון"
+    assert redirect("שנה את זה")==""
+    assert redirect("Cancel that, approve once.")=="cancel"
+    assert redirect("בעצם, שלח עכשיו")=="cancel"
+    assert safe_batch(["open Calculator","Actually, open Clock","share labels"])==["Actually, open Clock"]
+}

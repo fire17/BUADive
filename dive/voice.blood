@@ -11,10 +11,10 @@ fn intent(text:str) -> str {
     match phrase_key(text) {
         "play chess" | "play martin" | "start chess" | "play chess against martin" | "שחק שחמט" | "תשחק שחמט" | "תתחיל שחמט" | "שחק נגד מרטין" => "chess",
         "play krillion" | "start krillion" | "play krill ion" | "שחק קריליון" | "תשחק קריליון" => "krillion",
-        "stop" | "stop listening" | "mic off" | "עצור" | "תעצור" | "כבה מיקרופון" | "תפסיק להקשיב" => "stop",
-        "cancel" | "decline" | "no" | "cancel task" | "בטל" | "תבטל" | "לא" => "cancel",
-        "pause" | "hold" | "השהה" | "הפסקה" => "pause",
-        "resume" | "continue" | "המשך" | "תמשיך" => "resume",
+        "stop" | "stop listening" | "stop now" | "stop everything" | "please stop" | "stop please" | "תעצור הכל" | "עצור הכל" | "תעצור עכשיו" | "תפסיק" | "תפסיק עכשיו" | "mic off" | "עצור" | "תעצור" | "כבה מיקרופון" | "תפסיק להקשיב" => "stop",
+        "cancel" | "decline" | "no" | "cancel task" | "cancel that" | "cancel this" | "cancel the task" | "never mind" | "nevermind" | "scratch that" | "please cancel" | "cancel please" | "בטל" | "תבטל" | "לא" | "עזוב" | "לא משנה" | "בטל את זה" | "תבטל את זה" | "בטל את המשימה" | "תבטל את המשימה" | "תבטל בבקשה" | "בטל בבקשה" => "cancel",
+        "pause" | "pause that" | "hold" | "hold on" | "wait a second" | "רגע" | "חכה רגע" | "תמתין רגע" | "השהה" | "הפסקה" => "pause",
+        "resume" | "continue" | "go on" | "keep going" | "המשך" | "תמשיך" | "אפשר להמשיך" | "תמשיך בבקשה" => "resume",
         "check access" | "check accessibility" | "בדוק הרשאות" | "בדוק נגישות" | "תבדוק נגישות" | "תבדוק הרשאות" => "check_access",
         "open accessibility" | "enable mac control" | "פתח נגישות" | "פתח הגדרות נגישות" => "access",
         "show activity" | "show the activity" | "show trace" | "show me what you are doing" | "open inspector" | "תראה לי מה קורה" | "הצג מעקב" | "הצג פעילות" | "פתח פעילות" | "פתח מעקב" => "inspect",
@@ -38,7 +38,7 @@ fn intent(text:str) -> str {
         "full speed" | "מהירות מלאה" => "fast",
         "show logs" | "open logs" | "show diagnostics" | "הצג לוגים" | "פתח לוגים" | "תראה לי את הלוגים" => "logs",
         "show map" | "open agent wayz" | "show project map" | "פתח מפה" | "הצג מפה" => "map",
-        "help" | "עזרה" => "help",
+        "help" | "examples" | "show examples" | "what can you do" | "מה אתה יכול לעשות" | "תראה לי דוגמאות" | "דוגמאות" | "עזרה" => "help",
         _ => "task"
     }
 }
@@ -60,12 +60,56 @@ fn capture_display(mut s:Session) needs {Mac,UI,IO,std.sys.Fs,std.sys.Clock} fai
     program(mut s,"screencapture",["-x","-D","1","-t","png","${s.dir}/window-${s.run}.png"],20)?
 }
 
-fn dispatch_input(mut sh:Shell,mut s:Session,mut draft:Binding,text:str,spoken:bool) needs {Mac,UI,IO,Desk,Alert,std.sys.Fs,std.sys.Clock} fails {love.Error,std.sys.IoError} {
+// A correction can retire running work and start another task in one
+// sentence. Never turn a fragment of that sentence into confirmation.
+fn redirect(raw:str)->str {
+    let value=raw.trim()
+    let low=std.text.ascii_lower_str(value)
+    for start in ["cancel that and ","cancel that, ","cancel that. ","scratch that, ","scratch that. ","instead, ","instead ","actually, ","actually ","no, instead ","במקום זה ","במקום זה, ","במקום זאת ","בעצם, ","בעצם ","לא, בעצם ","תבטל את זה, ","בטל את זה, ","עזוב, "] {
+        if !low.starts_with(start) {continue}
+        let next=value[start.len..value.len].trim()
+        if next.is_empty() {return ""}
+        let key=phrase_key(next)
+        if key.ends_with(" instead") {
+            let proposed=next[0..key.len-8].trim()
+            if !native_launch(proposed).is_empty() {next=proposed.clone()}
+        }
+        if speech_permission(next) {return "cancel"}
+        return next.clone()
+    }
+    ""
+}
+
+fn dispatch_input(mut sh:Shell,mut s:Session,mut draft:Binding,raw:str,spoken:bool) needs {Mac,UI,IO,Desk,Alert,std.sys.Fs,std.sys.Clock} fails {love.Error,std.sys.IoError} {
+    if raw.trim().is_empty() { return }
+    if spoken {s.last_voice=raw.clone()}
+    else if !s.ears.latest.is_empty() {speech_retire(mut s.ears);s.words=""}
+    let correction=redirect(raw)
+    let text=if correction.is_empty() {raw.clone()} else {correction.clone()}
     let id=intent(text)
-    if text.trim().is_empty() { return }
-    if spoken { s.last_voice=text.clone() }
-    log(mut s,0,if spoken { "Voice" } else { "Typed" },text,0)
+    if s.examples>0 && (phrase_key(text)=="close examples" || phrase_key(text)=="סגור דוגמאות") {
+        s.examples=0
+        s.tick+=1
+        return
+    }
+    let page=example_step(s.examples,phrase_key(text))
+    if page>0 {
+        s.examples=page
+        s.tick+=1
+        return
+    }
+    s.examples=0
+    log(mut s,0,if spoken { "Voice" } else { "Typed" },raw,0)
+    if !correction.is_empty() && id!="stop" && id!="cancel" && id!="pause" && id!="resume" {
+        if s.game.active {game_stop(mut s.game);cancel(mut s,"Game cancelled")}
+        else if s.show.busy {
+            if s.show.folder.is_empty() {s.show.image=""}
+            end_show(mut s,"Stopped","Cancelled")?
+        } else if active(s.job) || access_wait(s) {cancel(mut s,"New command")}
+        log(mut s,0,"Steered","Previous request retired",0)
+    }
     if id=="stop" { act(mut sh,mut s,mut draft,id)?;return }
+    if watch_command(mut s,text) {return}
     if s.game.active && id!="inspect" && id!="hide" {
         if id=="cancel" { game_stop(mut s.game);cancel(mut s,"Game cancelled");return }
         if id=="pause" || id=="resume" {
@@ -80,7 +124,7 @@ fn dispatch_input(mut sh:Shell,mut s:Session,mut draft:Binding,text:str,spoken:b
         } else { cancel(mut s,"Cancelled") }
         return
     }
-    if id=="help" { s.notice="Try “Open Calculator” or “Start demo”";return }
+    if id=="help" {if !active(s.job) && !s.show.busy && !access_wait(s) {s.examples=1;s.tick+=1};return}
     if id=="inspect" || id=="hide" { toggle_inspector(mut s,sh,id=="inspect");return }
     if id=="access" || id=="check_access" {show_access(mut s,id=="access");return}
     if id=="logs" { act(mut sh,mut s,mut draft,"logs")?; return }

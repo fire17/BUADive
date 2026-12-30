@@ -2,6 +2,9 @@ namespace dive
 
 
 fn editor_standard(win:Obj) -> bool needs {Desk,Mac} {
+    editor_window(win,false)
+}
+fn editor_window(win:Obj,calculatorWindow:bool) -> bool needs {Desk,Mac} {
     if ax_text(win,"AXIdentifier")=="open-panel" {return false}
     if ax_text(win,"AXRole")!="AXWindow" || ax_text(win,"AXSubrole")!="AXStandardWindow" { return false }
     if attr(win,"AXModal") is .Some(flag) {
@@ -9,6 +12,7 @@ fn editor_standard(win:Obj) -> bool needs {Desk,Mac} {
         if Desk.typeOf(flag)!=Desk.boolId() || Desk.boolean(flag) { return false }
     }
     for key in ["AXDefaultButton","AXCancelButton"] {
+        if calculatorWindow {continue}
         if attr(win,key) is .Some(button) { Desk.release(button);return false }
     }
     true

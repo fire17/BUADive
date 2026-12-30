@@ -1,0 +1,257 @@
+namespace dive
+
+// Local commands only. Coordinates are window-relative macOS points, measured
+// from the upper left. Each press uses the bound PID, never the global queue.
+fn gesture_number(word:str)->bool {
+    if word.is_empty() || word.len>5 {return false}
+    for i in 0..word.len {
+        if word.byte(i)<48 || word.byte(i)>57 {return false}
+    }
+    (std.text.parse_u64(word) ?? 32768)<32768
+}
+fn gesture_allowed(a:Action)->bool {
+    if a.tool=="shortcut" {return a.arg=="cmd+f" || a.arg=="cmd+a"}
+    if a.tool!="pointer_move" && a.tool!="pointer_click" && a.tool!="pointer_drag" {return false}
+    let parts=a.arg.split(" ")
+    if parts.len()!=(if a.tool=="pointer_drag" {4u64} else {2u64}) {return false}
+    for part in parts {if !gesture_number(part) {return false}}
+    true
+}
+fn gesture_command(text:str)->Action {
+    let miss=action("unknown","")
+    if !ax_plain(text,128) {return miss}
+    let key=phrase_key(text)
+    for start in ["shortcut ","press ","קיצור ","לחץ ","תלחץ "] {
+        if !key.starts_with(start) {continue}
+        let chord=key[start.len..key.len].trim().replace("command ","cmd+").replace("command+","cmd+").replace("cmd ","cmd+").replace("⌘","cmd+")
+        let a=action("shortcut",chord)
+        if gesture_allowed(a) {return a}
+    }
+    for begin in ["move pointer to ","move to ","move ","click at ","click ","drag from ","drag ","הזז סמן ","הזז ","תזיז ","לחץ ","תלחץ ","גרור ","תגרור "] {
+        if !key.starts_with(begin) {continue}
+        let tool=if begin.starts_with("drag") || begin.contains("גרור") {"pointer_drag"}
+            else if begin.starts_with("click") || begin.contains("לחץ") {"pointer_click"} else {"pointer_move"}
+        let raw=key[begin.len..key.len].trim().replace(","," ")
+        if tool=="pointer_drag" {raw=raw.replace(" to "," ").replace(" עד "," ")}
+        let a=action(tool,std.text.join(std.text.split_whitespace(raw)," "))
+        if gesture_allowed(a) {return a}
+    }
+    miss
+}
+fn gesture_destination(name:str,a:Action)->bool {
+    if !gesture_allowed(a) {return false}
+    // Keep browsers, chat, Finder, password prompts and unknown applications
+    // outside raw input. A review never widens this set.
+    if a.tool=="pointer_drag" {return name=="TextEdit"}
+    if a.tool=="shortcut" {return name=="TextEdit" || name=="Pages" || name=="Preview" || name=="Notes" || name=="Dictionary"}
+    name=="Calculator" || name=="Clock" || name=="TextEdit" || name=="Dictionary" || name=="Pages" || name=="Notes" || name=="Preview"
+}
+fn gesture_bounds(win:Obj)->Option<Rect> needs {Desk,Mac} {
+    let .Some(pos)=attr(win,"AXPosition") else {return .None}
+    defer Desk.release(pos)
+    let .Some(size)=attr(win,"AXSize") else {return .None}
+    defer Desk.release(size)
+    let xy=Point{x:0.0,y:0.0}
+    let wh=Point{x:0.0,y:0.0}
+    if Desk.typeOf(pos)!=Desk.axValueId() || Desk.typeOf(size)!=Desk.axValueId() ||
+       !Desk.axPoint(pos,1,mut xy) || !Desk.axPoint(size,2,mut wh) {return .None}
+    .Some(Rect{x:xy.x,y:xy.y,w:wh.x,h:wh.y})
+}
+fn gesture_point(frame:Rect,x:str,y:str)->Option<Point> {
+    if !gesture_number(x) || !gesture_number(y) {return .None}
+    let dx=(std.text.parse_u64(x) ?? return .None).to_f64()
+    let dy=(std.text.parse_u64(y) ?? return .None).to_f64()
+    // Skip title bar, resize borders, and non-finite or nonsensical frames.
+    if !(frame.x>= -65536.0 && frame.x<=65536.0 && frame.y>= -65536.0 && frame.y<=65536.0 &&
+         frame.w<32768.0 && frame.h<32768.0 && dx>=4.0 && dy>=32.0 && dx<frame.w-4.0 && dy<frame.h-4.0) {return .None}
+    .Some(Point{x:frame.x+dx,y:frame.y+dy})
+}
+// Selection coordinates are UTF-16 offsets from the app. Never infer
+// character widths, move the user's pointer, or read the document text.
+@repr(C) @derive(Copy)
+struct TextSpan { start:i64=0, count:i64=0 }
+fn text_offset(field:Obj,at:Point)->Option<i64> needs {Desk,Mac} {
+    let point=at
+    let .Some(value)=Desk.position(1,mut point) else {return .None}
+    defer Desk.release(value)
+    let raw=0u64
+    if Desk.parameter(field,ns("AXRangeForPosition"),value,mut raw)!=0 || raw==0 {return .None}
+    let range=Obj{raw}
+    defer Desk.release(range)
+    let span=TextSpan{}
+    if Desk.typeOf(range)!=Desk.axValueId() || !Desk.spanRead(range,4,mut span) || span.start<0 {return .None}
+    .Some(span.start)
+}
+fn set_span(root:Obj,win:Obj,field:Obj,first:i64,last:i64)->str needs {Desk,Mac} {
+    let span=if first<=last {TextSpan{start:first,count:last-first}} else {TextSpan{start:last,count:first-last}}
+    let .Some(desired)=Desk.spanValue(4,mut span) else {return "Blocked · Cannot address the selection"}
+    defer Desk.release(desired)
+    if !ax_same(root,"AXFocusedWindow",win) || !ax_same(root,"AXFocusedUIElement",field) {return "Blocked · Text focus changed"}
+    if Desk.set(field,ns("AXSelectedTextRange"),desired)!=0 {return "Blocked · Cannot select here"}
+    let .Some(actual)=attr(field,"AXSelectedTextRange") else {return "Blocked · Selection unconfirmed"}
+    defer Desk.release(actual)
+    let read=TextSpan{}
+    if Desk.typeOf(actual)!=Desk.axValueId() || !Desk.spanRead(actual,4,mut read) || read.start!=span.start || read.count!=span.count {
+        return "Blocked · Selection unconfirmed"
+    }
+    if span.count==0 {"Caret verified · TextEdit"} else {"Selection verified · TextEdit"}
+}
+fn gesture_current(app:Obj,root:Obj,win:Obj)->bool needs {Desk,Mac} {
+    Desk.activeApp(app) && ax_same(root,"AXFocusedWindow",win)
+}
+fn gesture_hit(root:Obj,win:Obj,point:Point)->Option<Obj> needs {Desk,Mac} {
+    let raw=0u64
+    if Desk.hitAt(root,point.x.to_f32(),point.y.to_f32(),mut raw)!=0 || raw==0 {return .None}
+    let element=Obj{raw}
+    if !ax_same(element,"AXWindow",win) || ax_text(element,"AXSubrole")=="AXSecureTextField" {
+        Desk.release(element)
+        return .None
+    }
+    .Some(element)
+}
+fn gesture_target(name:str,tool:str,hit:Obj)->bool needs {Desk,Mac} {
+    let role=ax_text(hit,"AXRole")
+    if role.is_empty() {return false}
+    if tool=="pointer_drag" {
+        if name!="TextEdit" || role!="AXTextArea" || !editor_field(name,hit) {return false}
+        // Dragging a selection can move content. Only begin unselected.
+        let .Some(selection)=attr(hit,"AXSelectedTextRange") else {return false}
+        defer Desk.release(selection)
+        let span=TextSpan{}
+        return Desk.typeOf(selection)==Desk.axValueId() && Desk.spanRead(selection,4,mut span) && span.count==0
+    }
+    if editor_field(name,hit) {return true}
+    if role=="AXTextField" || role=="AXTextArea" || role=="AXComboBox" {return false}
+    if tool=="pointer_move" {return true}
+    let label=ax_accessible(hit,false)
+    if name=="Calculator" && role=="AXButton" {
+        return label.len==1 && "0123456789+.=".contains(label) || label=="×" || label=="−" || label=="÷"
+    }
+    name=="Clock" && role=="AXRadioButton" && (label=="World Clock" || label=="Stopwatch" || label=="Timers" || label=="Alarms")
+}
+fn gesture_shortcut(dest:MacState,app:Obj,root:Obj,win:Obj,key:str)->str needs {Desk,Mac} {
+    let .Some(field)=attr(root,"AXFocusedUIElement") else {return "Blocked · No focused control"}
+    defer Desk.release(field)
+    if !ax_same(field,"AXWindow",win) || ax_text(field,"AXSubrole")=="AXSecureTextField" {
+        return "Blocked · Unsafe shortcut focus"
+    }
+    if key=="cmd+a" && !editor_field(dest.name,field) {return "Blocked · Focus a text field first"}
+    if dest.name=="TextEdit" && key=="cmd+a" {
+        let .Some(length)=attr(field,"AXNumberOfCharacters") else {return "Blocked · Text length unavailable"}
+        defer Desk.release(length)
+        if Desk.typeOf(length)!=Desk.numberId() || Desk.integer(length)<0 {return "Blocked · Invalid text length"}
+        return set_span(root,win,field,0,Desk.integer(length))
+    }
+    let code:u16=if key=="cmd+f" {3} else {0}
+    let .Some(down)=Desk.key(0,code,true) else {return "Blocked · Shortcut unavailable"}
+    defer Desk.release(down)
+    let .Some(up)=Desk.key(0,code,false) else {return "Blocked · Shortcut unavailable"}
+    defer Desk.release(up)
+    Desk.flags(down,1048576)
+    Desk.flags(up,1048576)
+    if !gesture_current(app,root,win) || !ax_same(root,"AXFocusedUIElement",field) {return "Blocked · Shortcut focus changed"}
+    Desk.post(dest.pid,down)
+    Desk.post(dest.pid,up)
+    "Shortcut posted · $key · ${dest.name}"
+}
+fn gesture_action(dest:MacState,a:Action)->str needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    if dest.pid<=0 || !gesture_destination(dest.name,a) {return "Blocked · No safe target for this gesture"}
+    if !Desk.trusted() {return MAC_BLOCK}
+    let .Some(app)=running(dest.name) else {return "Blocked · Target is no longer running"}
+    if Desk.pid(app)!=dest.pid {return "Blocked · Target changed"}
+    let root=Desk.application(dest.pid)
+    defer Desk.release(root)
+    let _=Desk.limit(root,0.10)
+    let targeted=dest.name=="Calculator" || (dest.name=="TextEdit" && a.arg!="cmd+f") || (dest.name=="Clock" && a.tool=="pointer_click")
+    if !targeted && !Desk.activeApp(app) {
+        if !Desk.activeApp(UI.shared(UI.app())) {return "Blocked · Another app has focus"}
+        // AppKit updates activation when the main event loop resumes.
+        if Desk.set(root,ns("AXFrontmost"),Desk.flag(Desk.numbers(),true))!=0 {
+            let _=Desk.focus(app,0)
+        }
+        return "Pending · Switching to ${dest.name}"
+    }
+    let .Some(win)=attr(root,"AXFocusedWindow") else {return "Blocked · No focused window"}
+    defer Desk.release(win)
+    if !editor_window(win,dest.name=="Calculator") {return "Blocked · Cannot use a gesture in a dialog"}
+    if dest.name=="Calculator" {
+        // The normal keypad exposes both default and cancel buttons.
+        let keys=Mac.auto(UI.create(IO.array()))
+        for name in ["AXRole","AXTitle","AXDescription","AXChildren"] {IO.append(keys,ns(name))}
+        let panel=CalcPanel{keys}
+        calc_panel(mut panel,win,0)
+        for j in 0..panel.buttons.len() {Desk.release(panel.buttons[j])}
+        let .Some(display)=panel.display else {return "Blocked · No calculator display"}
+        Desk.release(display)
+    }
+    if a.tool=="shortcut" {return gesture_shortcut(dest,app,root,win,a.arg)}
+    let .Some(bounds)=gesture_bounds(win) else {return "Blocked · Cannot verify window bounds"}
+    let args=a.arg.split(" ")
+    let .Some(point)=gesture_point(bounds,args[0],args[1]) else {return "Blocked · Point outside window content"}
+    let .Some(hit)=gesture_hit(root,win,point) else {return "Blocked · No verified control at point"}
+    defer Desk.release(hit)
+    if !gesture_target(dest.name,a.tool,hit) {return "Blocked · Choose a text field or safe control"}
+    let end=point
+    if a.tool=="pointer_drag" {
+        let .Some(last)=gesture_point(bounds,args[2],args[3]) else {return "Blocked · Drag outside window content"}
+        let .Some(target)=gesture_hit(root,win,last) else {return "Blocked · No verified drag target"}
+        defer Desk.release(target)
+        if !Desk.equal(hit,target) || (point.x==last.x && point.y==last.y) {return "Blocked · Drag within one text area"}
+        end=last
+    }
+    let .Some(check)=gesture_bounds(win) else {return "Blocked · Window changed"}
+    let .Some(again)=gesture_hit(root,win,point) else {return "Blocked · Target changed"}
+    defer Desk.release(again)
+    if bounds.x!=check.x || bounds.y!=check.y || bounds.w!=check.w || bounds.h!=check.h ||
+        !Desk.equal(hit,again) || !ax_same(root,"AXFocusedWindow",win) || (!targeted && !Desk.activeApp(app)) {return "Blocked · Window changed"}
+    if a.tool=="pointer_click" && (ax_text(hit,"AXRole")=="AXButton" || ax_text(hit,"AXRole")=="AXRadioButton") {
+        if Desk.press(hit,ns("AXPress"))!=0 {return "Blocked · Control press unconfirmed"}
+        return "Pressed · ${ax_accessible(hit,false)} · ${dest.name}"
+    }
+    if dest.name=="TextEdit" && a.tool!="pointer_move" {
+        let .Some(first)=text_offset(hit,point) else {return "Blocked · Choose a point on text"}
+        let .Some(last)=text_offset(hit,end) else {return "Blocked · Choose a point on text"}
+        if a.tool=="pointer_drag" && first==last {return "Blocked · Drag across at least one character"}
+        return set_span(root,win,hit,first,last)
+    }
+    let kind:u32=if a.tool=="pointer_move" {5} else {1}
+    let .Some(first)=Desk.mouse(0,kind,point,0) else {return "Blocked · Pointer unavailable"}
+    defer Desk.release(first)
+    Desk.flags(first,0)
+    if a.tool=="pointer_move" {
+        Desk.post(dest.pid,first)
+        return "Pointer motion posted · ${dest.name}"
+    }
+    let .Some(up)=Desk.mouse(0,2,end,0) else {return "Blocked · Pointer unavailable"}
+    defer Desk.release(up)
+    Desk.flags(up,0)
+    if a.tool=="pointer_click" {
+        Desk.post(dest.pid,first)
+        Desk.post(dest.pid,up)
+        return "Click posted · ${dest.name}"
+    }
+    "Blocked · Drag requires TextEdit"
+}
+
+test "literal window gestures and shortcuts reject unbounded and mixed commands" {
+    assert gesture_command("Move pointer to 120, 170.")==action("pointer_move","120 170")
+    assert gesture_command("לחץ 110 99")==action("pointer_click","110 99")
+    assert gesture_command("drag from 30,90 to 70,99")==action("pointer_drag","30 90 70 99")
+    assert gesture_command("shortcut command f")==action("shortcut","cmd+f")
+    assert gesture_command("לחץ ⌘A")==action("shortcut","cmd+a")
+    for goal in ["press return","click -2 80","click 1 2; drag 20 20","move 32768 2","click 1.5 200","press cmd+q","shortcut cmd+v","drag 4 5 6","do not click 90 80"] {
+        assert gesture_command(goal).tool=="unknown"
+    }
+    assert !gesture_destination("WhatsApp",gesture_command("click 120 130"))
+    assert !gesture_destination("Finder",gesture_command("drag 120 130 to 180 130"))
+    assert !gesture_destination("Safari",gesture_command("press cmd+f"))
+    assert gesture_destination("TextEdit",gesture_command("press cmd+a"))
+}
+test "window-relative gestures exclude chrome and bounds on secondary displays" {
+    let frame=Rect{x: -1200.0,y:40.0,w:600.0,h:400.0}
+    let .Some(p)=gesture_point(frame,"110","220") else {assert false;return}
+    assert p.x== -1090.0 && p.y==260.0
+    assert gesture_point(frame,"596","100") is .None
+    assert gesture_point(frame,"25","10") is .None
+    assert gesture_point(frame,"100","400") is .None
+}

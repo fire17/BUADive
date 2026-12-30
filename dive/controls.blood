@@ -38,6 +38,7 @@ fn act(mut sh: Shell,mut s: Session,mut draft: Binding,id: str) needs { Desk,IO,
         else if !(id.starts_with("tab") || id=="older" || id=="latest" || id=="follow" || id=="copy" || id.starts_with("entry") || id.starts_with("path")) {return}
     }
     if id=="stop" {
+        if s.watch.active {watch_stop(mut s,"Watch stopped")}
         if s.speech.len()>0 { listen_stop(mut s) }
         close_worker(mut s.show.music)
         if s.show.busy {
@@ -282,14 +283,16 @@ fn app(dir: str, demo: bool, live: bool, tour: bool,showFolder:str) needs { IO,U
     while UI.visible(sh.window) || UI.mini(sh.window) {
         let pool=Mac.pool()
         defer Mac.drain(pool)
-        if s.game.active { game_tick(mut s) }
-        if s.show.busy || s.show.music.len()>0 {
+        let spoken=safe_batch(listen_poll(mut s))
+        for phrase in spoken { dispatch_input(mut sh,mut s,mut draft,phrase,true)? }
+        if s.watch.active {watch_tick(mut s)}
+        if !speech_hold(s) && s.game.active { game_tick(mut s) }
+        if !speech_hold(s) && (s.show.busy || s.show.music.len()>0) {
             let ok=try { project_tick(mut s)?;true } catch { _=>false }
             if !ok { end_show(mut s,"Stopped","Project file error")? }
         }
-        let spoken=safe_batch(listen_poll(mut s))
-        for phrase in spoken { dispatch_input(mut sh,mut s,mut draft,phrase,true)? }
         for step in 0..34u64 {
+            if speech_hold(s) {break}
             advance(mut s)?
             if s.job.status!="Running" || s.job.paused || s.job.due>now() || s.binding.target!="Studio" { break }
         }
@@ -350,7 +353,7 @@ fn app(dir: str, demo: bool, live: bool, tour: bool,showFolder:str) needs { IO,U
         }
         let delay=if access_wait(s) && s.speech.len()==0 {0.25} else if s.job.status=="Contact" {0.04} else if tour || s.game.active || (s.show.busy && !s.show.hold && s.show.step!=21) { 0.016 } else if s.speech.len()>0 || s.job.status=="Planning" { 0.012 }
             else if s.job.status=="Running" && !s.job.paused { 0.016 }
-            else if s.planner.len()>0 { 0.120 } else { 3600.0 }
+            else if s.planner.len()>0 || s.watch.active { 0.120 } else { 3600.0 }
         if UI.event(sh.app,std.u64.MAX,UI.after(UI.dates(),delay),mode,true) is .Some(e) {
             let id=event_id(sh,e)
             if id=="quit" || (tour && id=="stop") { break }
