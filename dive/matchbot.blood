@@ -121,6 +121,12 @@ fn bot_tick(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
         let response=pilot_poll(mut g.web)
         if response.is_empty() { return }
         if step=="closing" { let reason=g.last.clone();game_stop(mut g);game_line(mut g,"Stopped",reason);return }
+        if krill_preflight_retry(g,step,response) && now()-g.stamp<12000000 {
+            g.retries+=1
+            game_line(mut g,"Checking daily start","Waiting for the welcome screen")
+            later(mut g,"krill recheck",450)
+            return
+        }
         if response!="ready" {game_end(mut g,"$step · $response");return}
     }
     let ids=g.web.ids.clone()

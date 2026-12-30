@@ -45,7 +45,13 @@ fn krill_prompt(text:str,heading:str) -> str {
     }
     best
 }
-fn krill_retry(low:str) -> bool {
+fn krill_retry(low:str,last:str) -> bool {
+    // A time penalty plus our exact rejected answer is live feedback.
+    // The static rules about the cost of guesses are always on screen.
+    if !last.is_empty() && low.contains("wrong guesses cost") && (low.contains("−3s") || low.contains("-3s")) {
+        let submitted=std.text.ascii_lower_str(last)
+        for line in low.split("\n") {if line.trim()==submitted {return true}}
+    }
     low.contains("not on") || low.contains("not in") || low.contains("try again") ||
     low.contains("try another") || low.contains("not a valid") || low.contains("not recognized") ||
     low.contains("not recognised") || low.contains("doesn’t count") || low.contains("doesn't count")
@@ -107,6 +113,22 @@ fn krill_scan(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
     }
     web_step(mut g,"url","","krill site")
 }
+fn krill_preflight_retry(g:MatchBot,step:str,response:str)->bool {
+    g.mode=="krillion" && g.round==0 && !g.sent && g.moves.len()==0 && g.retries<2 &&
+        (step=="krill started" || step=="krill welcome closed") &&
+        (response=="Element changed" || response=="Element unavailable")
+}
+test "daily rescan is limited to unavailable onboarding controls before any answers" {
+    let g=MatchBot{mode:"krillion"}
+    assert krill_preflight_retry(g,"krill started","Element unavailable")
+    assert !krill_preflight_retry(g,"krill submitted","Element unavailable")
+    assert !krill_preflight_retry(g,"krill started","Game page timed out")
+    g.round=1
+    assert !krill_preflight_retry(g,"krill started","Element changed")
+    g.round=0
+    g.retries=2
+    assert !krill_preflight_retry(g,"krill started","Element changed")
+}
 fn krill_tick(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
     let step=g.phase.clone()
     let ids=g.web.ids.clone()
@@ -114,9 +136,11 @@ fn krill_tick(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
     if g.mode!="krillion" || g.web.game!="krillion" { game_end(mut g,"Invalid game mode");return }
     if step=="krill loaded" {
         g.stamp=now()
-        web_step(mut g,"url","","krill entry")
+        // The welcome dialog can mount after the daily screen.
+        later(mut g,"krill recheck",950)
         return
     }
+    if step=="krill recheck" {web_step(mut g,"url","","krill entry");return}
     if (step=="krill entry" || step=="krill site" || step=="krill verify") && text!=PILOT_KRILLION {
         game_end(mut g,"Left the Krillion daily game");return
     }
@@ -146,10 +170,12 @@ fn krill_tick(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
         later(mut g,"krill home",220);return
     }
     if step=="krill begin" {
+        if g.retries>0 && ids.len()!=1 {later(mut g,"krill recheck",200);return}
         game_line(mut g,"Krillion","Daily solo · 7 prompts")
         click_one(mut g,"krill started");return
     }
     if step=="krill started" || step=="krill next clicked" {
+        g.retries=0
         g.stamp=now()
         later(mut g,"krill scan",180);return
     }
@@ -214,7 +240,7 @@ fn krill_tick(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
         let question=krill_prompt(g.current,if step=="krill heading" { text } else { "" })
         if question.is_empty() {later(mut g,"krill scan",150);return}
         if question==g.question {
-            if g.sent && g.answers.len()>0 && krill_retry(std.text.ascii_lower_str(g.current)) &&
+            if g.sent && g.answers.len()>0 && krill_retry(std.text.ascii_lower_str(g.current),g.proposal) &&
                now()-g.wait>450000 && now()-g.stamp<21000000 {
                 game_line(mut g,"Try another",krill_excerpt(g.current))
                 krill_answer(mut g);return
@@ -300,7 +326,11 @@ test "Krillion separates the prompt, a retry and the results" {
     let visible="Prompt 1 of 7\n25 seconds\nName a country in Europe\nType your answer\nSubmit"
     assert krill_prompt(visible,"")=="Name a country in Europe"
     assert krill_prompt("02 / 07\nOlympic sports\nSubmit","Olympic sports")=="Olympic sports"
-    assert krill_retry("not on the list. try again")
+    assert krill_retry("not on the list. try again","")
+    let penalty="21\n−3s\ndive\nanadama bread\nwrong guesses cost 3 seconds."
+    assert krill_retry(penalty,"Anadama bread")
+    assert !krill_retry(penalty,"bread")
+    assert !krill_retry("wrong guesses cost 3 seconds.","bread")
     assert krill_finished("dive complete")
     assert krill_score("depth\n1,200\nprompt 7 of 7\nscore\n300\nweather\nsee your dive")=="300"
     assert krill_score("prompt 7 of 7\nscore\n300\nsubmit")==""
