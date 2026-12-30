@@ -2,7 +2,7 @@ namespace dive
 
 fn fresh_eye(age:u64) -> bool { age<24000000 }
 struct Show {
-    describe:bool=false
+    silent:bool=false,describe:bool=false
     provider:str="OpenAI"
     folder:str="", step:u64=0, start:u64=0, since:u64=0, busy:bool=false, hold:bool=false
     image:str="", detail:str="", model:str="", brief:str="", door:str="teal", trees:u64=3
@@ -169,7 +169,7 @@ fn project_tick(mut s:Session) needs {IO,UI,Mac,std.sys.Clock,std.sys.Fs} fails 
         s.show.image="$f/Comparison.png"
         show_log(mut s,3,"Excalidraw","Two embedded images and editable labels.")?
         let music="${resource()}/Afterglow.mp3"
-        if exists(music) && spawn("afplay",["-v","0.26",music],s.dir) is .Some(c) {
+        if !s.show.silent && exists(music) && spawn("afplay",["-v","0.26",music],s.dir) is .Some(c) {
             s.show.music.push(move c)
             show_log(mut s,3,"Afterglow","Original lo-fi · local playback")?
         }
@@ -286,4 +286,35 @@ fn show_page(mut sh:Shell,v:Obj,s:Session) needs {IO,Mac,UI} {
         }
     }
     trace(mut sh,v,s,519.0,4)
+}
+
+// Exercise the same artifact pipeline without opening a window, playing audio,
+// reading the desktop or handing anything to a messaging client.
+fn project_check(dir:str,folder:str) needs {Desk,IO,UI,Mac,std.sys.Clock,std.sys.Fs,std.sys.Stdio} fails {love.Error,std.sys.IoError} {
+    if !folder.starts_with("/") || folder.contains("/../") || exists(folder) {std.sys.Stdio.write_out("Choose a new absolute directory\n")?;return}
+    let front=tree_front()
+    if front<=0 {return}
+    let s=begin(dir)?
+    replace_binding(mut s,Binding{provider:"OpenAI",target:"Mac",model:REALTIME})?
+    defer close_worker(mut s.show.worker)
+    defer close_worker(mut s.show.brain)
+    let start=now()
+    show_start(mut s,folder)?
+    s.show.silent=true
+    let step=0u64
+    while s.show.busy {
+        let pool=Mac.pool()
+        defer Mac.drain(pool)
+        if tree_front()!=front || s.show.step>=20 || now()-start>=240000000 {
+            end_show(mut s,"Stopped","Project interrupted")?
+            break
+        }
+        project_tick(mut s)?
+        if s.show.step!=step {
+            step=s.show.step
+            std.sys.Stdio.write_out("${pretty(now()-start)} · $step · ${s.show.detail}\n")?
+        }
+        std.sys.Clock.sleep(std.time.millis(12))
+    }
+    std.sys.Stdio.write_out("${s.job.status} · ${s.notice} · same foreground ${front==tree_front()} · ${pretty(now()-start)}\n")?
 }

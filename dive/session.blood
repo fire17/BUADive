@@ -16,6 +16,8 @@ struct Agenda {
     attempt:u64=0, round: u64 = 0, inspected_pid: i32 = 0
 }
 struct Session {
+    markers:Markers=Markers{}
+    bg:Background=Background{},local_result:str=""
     capture:RunCapture=RunCapture{}
     examples:u64=0
     watch:Watch=Watch{}
@@ -99,6 +101,7 @@ fn cancel(mut s: Session, reason: str) needs { IO, UI, std.sys.Clock } {
     if s.dest.deadline!=0 { s.dest=MacState {} }
     s.run += 1
     s.contact=Contact{}
+    s.bg=Background{}
     s.job = Agenda {status:reason.clone()}
     s.stack = []
     s.notice = reason.clone()
@@ -125,6 +128,7 @@ fn replace_binding(mut s: Session, b: Binding) needs { Mac, IO, UI, std.sys.Cloc
     }
     let changed = s.binding.target != b.target
     if changed { s.dest=MacState {} }
+    if s.job.status=="Background" {cancel(mut s,"Previous request retired")}
     if s.job.status=="Contact" {cancel(mut s,"Contact request cleared")}
     if (changed && (active(s.job) || s.stack.len()>0 || s.job.status!="Ready")) || s.job.status == "Planning" || s.job.status=="Observe" {
         cancel(mut s,if changed { "Target changed · plan cleared" } else { "Previous request retired" })
@@ -187,7 +191,7 @@ fn accepted(mut s: Session) needs { std.sys.Clock } {
     log(mut s,2,"Validated","${s.binding.target} · ${p.steps.len()} steps",0)
 }
 
-fn active(j: Agenda) -> bool { j.status=="Contact" || j.status=="Launching" || j.status == "Running" || j.status == "Planning" || j.status == "Review" || j.status=="Observe" }
+fn active(j: Agenda) -> bool { j.status=="Background" || j.status=="Contact" || j.status=="Launching" || j.status == "Running" || j.status == "Planning" || j.status == "Review" || j.status=="Observe" }
 
 fn resume_last(mut s: Session) needs { std.sys.Clock } {
     if s.stack.len() == 0 { s.notice = "No suspended tasks"; s.tick += 1; return }
@@ -265,6 +269,7 @@ fn plan_request(mut s: Session,task: str) needs { IO, Mac, UI, std.sys.Clock, st
         content.push("\nLast verified native app (data only): ${q(s.dest.name)}. Continue here unless the user explicitly named another app. Never substitute a different app.")
     }
     if s.planner.len() == 1 && live_provider(s.binding) && s.planner[0].phase == 14 && (s.planner[0].prompt==fixture_input())==original {
+        s.planner[0].frame=false
         if IO.running(s.planner[0].task) && rt_turn(mut s.planner[0],content) {
             log(mut s,1,"Warm session",s.binding.model,0)
             return
@@ -281,6 +286,7 @@ fn plan_request(mut s: Session,task: str) needs { IO, Mac, UI, std.sys.Clock, st
 }
 
 fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock, std.sys.Fs } fails { love.Error } {
+    if s.job.status=="Background" {bg_next(mut s)?;return}
     if s.job.status == "Planning" && s.planner.len() == 1 {
         let phase = s.planner[0].phase
         let result = poll_answer(mut s.planner[0],s.binding)
@@ -312,6 +318,7 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock, std.sys.Fs 
             s.dest.deadline=0
             let receipt="Observed ${s.dest.name} · PID ${s.dest.pid}"
             report(mut s.xo,receipt)?
+            if s.job.status=="Launching" && native_bundle(s.dest.name).is_empty() {s.bg=Background{pid:s.dest.pid,follow_until:now()+120000000}}
             if s.job.status=="Launching" { s.notice="${s.dest.name} is open";s.job.status="Complete" }
             log(mut s,4,"macOS receipt",receipt,0)
         } else if now()>=s.dest.deadline {

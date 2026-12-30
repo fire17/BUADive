@@ -92,7 +92,10 @@ fn dispatch_input(mut sh:Shell,mut s:Session,mut draft:Binding,raw:str,spoken:bo
     let correction=redirect(raw)
     let text=if correction.is_empty() {raw.clone()} else {correction.clone()}
     let id=intent(text)
+    s.local_result=""
     if run_command(mut s,text) {return}
+    if marker_route(mut s,text) {return}
+    if local_tools(mut s,text) {return}
     if !spoken {capture_begin(mut s,false)}
     if s.examples>0 && (phrase_key(text)=="close examples" || phrase_key(text)=="סגור דוגמאות") {
         s.examples=0
@@ -107,6 +110,9 @@ fn dispatch_input(mut sh:Shell,mut s:Session,mut draft:Binding,raw:str,spoken:bo
     }
     s.examples=0
     log(mut s,0,if spoken { "Voice" } else { "Typed" },raw,0)
+    if !correction.is_empty() && id=="task" && s.job.status=="Background" && bg_follow(text) {
+        if bg_route(mut s,"instead $text") {return}
+    }
     if !correction.is_empty() && id!="stop" && id!="cancel" && id!="pause" && id!="resume" {
         if s.game.active {game_stop(mut s.game);cancel(mut s,"Game cancelled")}
         else if s.show.busy {
@@ -186,6 +192,7 @@ fn dispatch_input(mut sh:Shell,mut s:Session,mut draft:Binding,raw:str,spoken:bo
     }
     if s.show.busy { s.notice="Use “Cancel” to stop this project";return }
     if s.binding.target=="Mac" && id=="task" {
+        if bg_route(mut s,text) {return}
         if contact_reply(mut s,text.trim()) {return}
         if s.job.status=="Contact" {cancel(mut s,"Replaced contact request")}
         if chat_app(s.dest,text) && contact_phrase(text) is .Some(c) {
@@ -262,6 +269,7 @@ fn dispatch_input(mut sh:Shell,mut s:Session,mut draft:Binding,raw:str,spoken:bo
             if active(s.job) {cancel(mut s,"New command")}
             s.run+=1
             s.job=Agenda{origin:"Local",target:"Mac",goal:"Open installed application",status:if result.starts_with("Blocked") {"Stopped"} else if s.dest.deadline!=0 {"Launching"} else {"Complete"}}
+            s.bg=Background{pid:s.dest.pid,follow_until:now()+120000000}
             s.notice=if result.starts_with("Observed") {"${s.dest.name} is open"} else {result.clone()}
             report(mut s.xo,result)?
             log(mut s,3,"Direct · open_app",result,now()-start)

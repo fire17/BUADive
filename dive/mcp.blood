@@ -1,0 +1,273 @@
+namespace dive
+
+// MCP 2024-11-05 over inherited stdin/stdout only. This process owns
+// no GUI session, model, held keys or queued actions. Stop revokes the
+// one live observation. It cannot control a separate Dive process.
+struct McpSession {
+    ready:bool=false, serial:u64=0, token:str="", expires:u64=0
+    dest:MacState=MacState{}, view:TreeView=TreeView{}, count:u64=0
+}
+@derive(std.Json)
+struct McpNode {
+    id:str,role:str,state:str,verbs:str,x:i64,y:i64,w:i64,h:i64
+}
+fn mcp_clear(mut m:McpSession) {
+    m=McpSession{ready:m.ready,serial:m.serial}
+}
+fn mcp_error(id:str,code:i64,message:str)->str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${q(message)}}}"
+}
+fn mcp_ok(id:str,result:str)->str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
+}
+fn mcp_text(text:str,failed:bool)->str {
+    "{\"content\":[{\"type\":\"text\",\"text\":${q(text)}}],\"isError\":${std.json.encode(failed)}}"
+}
+fn mcp_catalog()->str {
+    let empty="{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"
+    let observe="{\"type\":\"object\",\"properties\":{\"app\":{\"type\":\"string\",\"maxLength\":120},\"max_nodes\":{\"type\":\"integer\",\"minimum\":10,\"maximum\":170,\"default\":90}},\"additionalProperties\":false}"
+    let lens="{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"additionalProperties\":false}"
+    let act="{\"type\":\"object\",\"required\":[\"tool\",\"args\"],\"properties\":{\"tool\":{\"enum\":[\"select\",\"toggle\",\"scroll_left\",\"scroll_right\",\"scroll_up\",\"scroll_down\"],\"type\":\"string\"},\"args\":{\"type\":\"object\",\"required\":[\"snapshot\",\"id\"],\"properties\":{\"snapshot\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"}},\"additionalProperties\":false}},\"additionalProperties\":false}"
+    let tools="{\"tools\":["
+    tools.push("{\"name\":\"desktop_status\",\"description\":\"Show local AX availability, front PID and snapshot state.\",\"inputSchema\":$empty},")
+    tools.push("{\"name\":\"desktop_observe\",\"description\":\"Inspect structural controls in a running app or the foreground app. References last 30 seconds and expire on next observation or action.\",\"inputSchema\":$observe},")
+    tools.push("{\"name\":\"desktop_lens\",\"description\":\"Return the observed window bounds or a control region by id. No pixels or text.\",\"inputSchema\":$lens},")
+    tools.push("{\"name\":\"desktop_act\",\"description\":\"Use one listed control verb in the same snapshot. Only tab selection, disclosure and scrolling. Never replay an unconfirmed action.\",\"inputSchema\":$act},")
+    tools.push("{\"name\":\"desktop_stop\",\"description\":\"Invalidate this stdio session's observation. No keys or jobs are held.\",\"inputSchema\":$empty}]}")
+    tools
+}
+// Reject unknown or repeated fields at the authority boundary. Clients
+// may supply MCP metadata on the envelope but never as action arguments.
+fn mcp_fields(value:std.json.Value,allowed:Vec<str>)->bool {
+    let .Object{keys,values}=value else {return false}
+    if keys.len()!=values.len() || keys.len()>allowed.len() {return false}
+    for i in 0..keys.len() {
+        let found=false
+        for name in allowed {if keys.get(i)==name {found=true;break}}
+        if !found {return false}
+        for j in 0..i {if keys.get(i)==keys.get(j) {return false}}
+    }
+    true
+}
+fn mcp_verbs(node:TreeNode)->str {
+    if node.role=="AXTab" && tree_has(node,"select") {return "select"}
+    if node.role=="AXDisclosureTriangle" && tree_has(node,"toggle") {return "toggle"}
+    if node.role!="AXScrollBar" {return ""}
+    let verbs=""
+    for v in ["scroll_up","scroll_down","scroll_left","scroll_right"] {
+        if tree_has(node,v) {
+            if !verbs.is_empty() {verbs.push(" ")}
+            verbs.push(v)
+        }
+    }
+    verbs
+}
+fn mcp_node(n:TreeNode,index:u64)->McpNode {
+    // No native tokens, labels, document text, field values or titles.
+    let state=match n.state {
+        "on"|"off"|"disabled"|"empty"=>n.state.clone(),
+        _=>""
+    }
+    McpNode{id:"c$index",role:n.role.clone(),state,verbs:mcp_verbs(n),x:n.x,y:n.y,w:n.w,h:n.h}
+}
+fn mcp_remember(mut m:McpSession,dest:MacState,view:TreeView,limit:u64,t:u64)->str {
+    mcp_clear(mut m)
+    if !tree_usable(view) || view.pid!=dest.pid || view.nodes.len()>170 {return mcp_text("No complete accessible window.",true)}
+    m.serial+=1
+    m.token="s$t-${m.serial}"
+    m.expires=t+30000000
+    m.view=view.clone()
+    m.dest=dest.clone()
+    let rows:Vec<McpNode>=[]
+    for n in view.nodes {
+        if rows.len()>=limit {break}
+        rows.push(mcp_node(n,rows.len()))
+    }
+    m.count=rows.len()
+    let summary="{\"snapshot\":${q(m.token)},\"truncated\":${std.json.encode(m.count<view.nodes.len())},\"nodes\":${std.json.encode(rows)}}"
+    mcp_text(summary,false)
+}
+fn mcp_ref(m:McpSession,id:str)->Option<TreeNode> {
+    if !id.starts_with("c") {return .None}
+    let i=std.text.parse_u64(id[1..id.len]) ?? return .None
+    if i>=m.count || i>=m.view.nodes.len() || id!="c$i" {return .None}
+    .Some(m.view.nodes[i].clone())
+}
+fn mcp_lens(m:McpSession,args:std.json.Value)->str {
+    if !mcp_fields(args,["id"]) {return mcp_text("Expected a control id or no arguments.",true)}
+    if m.token.is_empty() {return mcp_text("No active observation.",false)}
+    let id=if args.len()==0 {"c0"} else {string(args,"id")}
+    let .Some(n)=mcp_ref(m,id) else {return mcp_text("Unknown control.",true)}
+    mcp_text("{\"snapshot\":${q(m.token)},\"id\":${q(id)},\"x\":${n.x},\"y\":${n.y},\"w\":${n.w},\"h\":${n.h}}",false)
+}
+fn mcp_observe(mut m:McpSession,args:std.json.Value)->str needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    mcp_clear(mut m)
+    let limit=member(args,"max_nodes").as_u64() ?? 0
+    if !mcp_fields(args,["app","max_nodes"]) || (args.get_view("max_nodes") is .Some && (limit<10 || limit>170)) {
+        return mcp_text("Use an app name and max_nodes between 10 and 170.",true)
+    }
+    let foreground=args.get_view("app") is .None
+    let label=string(args,"app")
+    let front=tree_front()
+    if foreground {
+        let .Some(app)=Desk.treeFront(workspace()) else {return mcp_text("No front app.",true)}
+        let .Some(raw)=Desk.name(app) else {return mcp_text("No front app.",true)}
+        label=unpack(raw)
+    }
+    if !installed_leaf(label) {return mcp_text("Invalid app name.",true)}
+    let name=watch_app(std.text.ascii_lower_str(label),MacState{})
+    if name.is_empty() {return mcp_text("App unavailable.",true)}
+    let .Some(app)=running(name) else {return mcp_text("App unavailable.",true)}
+    let dest=MacState{name,pid:Desk.pid(app)}
+    let view=tree_snapshot(dest)
+    if foreground && (view.front!=front || view.pid!=front) {return mcp_text("Foreground changed or unavailable.",true)}
+    mcp_remember(mut m,dest,view,if limit==0 {90} else {limit},now())
+}
+fn mcp_target(m:McpSession,args:std.json.Value,t:u64)->Option<TreeNode> {
+    if m.token.is_empty() || t>=m.expires || !tree_usable(m.view) || !mcp_fields(args,["tool","args"]) {return .None}
+    let fields=member(args,"args")
+    if !mcp_fields(fields,["snapshot","id"]) || string(fields,"snapshot")!=m.token {return .None}
+    let item=mcp_ref(m,string(fields,"id")) ?? return .None
+    let verb=string(args,"tool")
+    if verb.is_empty() || !tree_has(item,verb) {return .None}
+    for v in mcp_verbs(item).split(" ") {if v==verb {return .Some(item.clone())}}
+    .None
+}
+fn mcp_act(mut m:McpSession,args:std.json.Value)->str needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    // Consume on *every* attempt, including failed checks or ambiguous AX outcomes.
+    defer mcp_clear(mut m)
+    let .Some(node)=mcp_target(m,args,now()) else {return mcp_text("Need a current snapshot, listed id and allowed verb.",true)}
+    let current=tree_snapshot(m.dest)
+    if current!=m.view || now()>=m.expires {return mcp_text("Stale snapshot. Observe again.",true)}
+    let result=tree_act(m.dest,current,string(args,"tool"),node.id)
+    mcp_text(result,!result.starts_with("OK · Verified"))
+}
+fn mcp_call(mut m:McpSession,name:str,args:std.json.Value)->str needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    if now()>=m.expires {mcp_clear(mut m)}
+    if name=="desktop_stop" {
+        mcp_clear(mut m)
+        return mcp_text("Observation cleared. This stdio session holds no inputs.",false)
+    }
+    if name=="desktop_status" {
+        let payload="{\"transport\":\"stdio\",\"accessibility\":${std.json.encode(Desk.trusted())},\"foreground_pid\":${tree_front()},\"observed\":${std.json.encode(!m.token.is_empty())}}"
+        return mcp_text(payload,false)
+    }
+    if name=="desktop_lens" {return mcp_lens(m,args)}
+    if name=="desktop_observe" {return mcp_observe(mut m,args)}
+    if name=="desktop_act" {return mcp_act(mut m,args)}
+    mcp_text("Unknown desktop tool.",true)
+}
+fn mcp_request(mut m:McpSession,line:[u8])->str needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    if line.len()>16384 {return mcp_error("null",-32700,"Message too large")}
+    let msg=std.json.decode_bytes<std.json.Value>(line) ?? return mcp_error("null",-32700,"Invalid JSON")
+    let method=string(msg,"method")
+    if string(msg,"jsonrpc")!="2.0" || method.is_empty() || !mcp_fields(msg,["jsonrpc","id","method","params"]) {
+        return mcp_error("null",-32600,"Invalid request")
+    }
+    if method.starts_with("notifications/") || msg.get_view("id") is .None {return ""}
+    let rid=member(msg,"id")
+    if !(rid is .Str) && rid.as_i64() is .None {return mcp_error("null",-32600,"Invalid request id")}
+    let id=std.json.encode(rid)
+    if method=="ping" {return mcp_ok(id,"{}")}
+    if method=="initialize" {
+        mcp_clear(mut m)
+        m.ready=true
+        return mcp_ok(id,"{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":\"buadive\",\"version\":\"0.10.0\"}}")
+    }
+    if !m.ready {return mcp_error(id,-32002,"Initialize first")}
+    if method=="tools/list" {return mcp_ok(id,mcp_catalog())}
+    if method!="tools/call" {return mcp_error(id,-32601,"Method not found")}
+    let params=member(msg,"params")
+    let name=string(params,"name")
+    let args=params.get("arguments") ?? decoded("{}")
+    if name.is_empty() || !mcp_fields(params,["name","arguments","_meta"]) || !(args is .Object) {
+        return mcp_error(id,-32602,"Invalid tool parameters")
+    }
+    mcp_ok(id,mcp_call(mut m,name,args))
+}
+fn mcp_write(bytes:[u8])->bool needs {IO} {
+    let offset=0u64
+    while offset<bytes.len() {
+        let n=IO.write(1,bytes[offset..bytes.len()])
+        if n<=0 {return false}
+        offset+=n.to_u64()
+    }
+    true
+}
+fn mcp_stdio() needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    let m=McpSession{}
+    let chunk:[u8;4096]=[0;4096]
+    let line:Vec<u8>=[]
+    while true {
+        let n=IO.read(0,mut chunk)
+        if n<=0 {return}
+        for i in 0..n.to_u64() {
+            if chunk[i]!=10 {
+                // Retain a single overflow byte and drain through newline.
+                // Never dispatch a truncated prefix or a suffix as another request.
+                if line.len()<=16384 {line.push(chunk[i])}
+                continue
+            }
+            if line.len()==0 {continue}
+            let pool=Mac.pool()
+            let reply=mcp_request(mut m,line.view_of())
+            Mac.drain(pool)
+            line=[]
+            if !reply.is_empty() && !mcp_write("$reply\n") {return}
+        }
+    }
+}
+
+test "MCP JSON RPC preserves ids, rejects invalid envelopes and never executes notifications" {
+    provide {std.sys.Host,std.os.Libc,Desk,Mac,UI,IO} {
+        let m=McpSession{}
+        let init=mcp_request(mut m,"{\"jsonrpc\":\"2.0\",\"id\":\"a\\\"b\",\"method\":\"initialize\"}")
+        assert string(decoded(init),"id")=="a\"b" && m.ready
+        let call=mcp_request(mut m,"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"tools/list\"}")
+        let tools=member(member(decoded(call),"result"),"tools")
+        assert tools.len()==5 && member(decoded(call),"id").as_u64()==.Some(0)
+        assert string(tools.at(0)?,"name")=="desktop_status"
+        assert string(tools.at(3)?,"name")=="desktop_act"
+        assert member(tools.at(3)?,"inputSchema") is .Object
+        let invalid=mcp_request(mut m,"{\"jsonrpc\":\"2.0\",\"id\":1,\"id\":2,\"method\":\"ping\"}")
+        assert invalid.contains("-32600")
+        let huge:[u8;16385]=[97;16385]
+        assert mcp_request(mut m,huge).contains("-32700")
+        assert mcp_request(mut m,"{").contains("-32700")
+        assert mcp_request(mut m,"{\"jsonrpc\":\"2.0\",\"id\":-2,\"method\":\"bogus\"}").contains("-32601")
+        m.token="test"
+        assert mcp_request(mut m,"{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"name\":\"desktop_stop\"}}")==""
+        assert m.token=="test"
+        let stopped=mcp_request(mut m,"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"desktop_stop\"}}")
+        assert stopped.contains("Observation cleared") && m.token.is_empty()
+    }
+}
+test "MCP structural snapshots redact data, narrow verbs, expire and revoke old targets" {
+    let m=McpSession{ready:true}
+    let dest=MacState{name:"App",pid:12}
+    let view=TreeView{front:30,pid:12,window:"native-window",nodes:[
+        TreeNode{id:"native-root",role:"AXWindow",x:2,y:3,w:400,h:300},
+        TreeNode{id:"native-tab",role:"AXTab",label:"Private project",state:"off",verbs:"select"},
+        TreeNode{id:"native-button",role:"AXButton",label:"Send",verbs:"press"},
+        TreeNode{id:"native-field",role:"AXTextField",state:"private value",verbs:"fill"},
+        TreeNode{id:"native-scroll",role:"AXScrollBar",state:"0",verbs:"scroll_down"}
+    ]}
+    let raw=mcp_remember(mut m,dest,view,4,123)
+    for secret in ["Private project","native-","private value","Send","fill","press","scroll_down"] {
+        assert !raw.contains(secret)
+    }
+    assert raw.contains("select") && mcp_lens(m,decoded("{}")).contains("400")
+    let args=decoded("{\"tool\":\"select\",\"args\":{\"id\":\"c1\",\"snapshot\":${q(m.token)}}}")
+    assert mcp_target(m,args,124) is .Some
+    assert mcp_target(m,args,m.expires) is .None
+    assert mcp_ref(m,"c4") is .None && mcp_ref(m,"c01") is .None
+    assert mcp_verbs(view.nodes[4])=="scroll_down"
+    for verb in ["press","open_app","shell","type_text","select"] {
+        let bad=decoded("{\"tool\":${q(verb)},\"args\":{\"id\":\"c1\",\"snapshot\":${q(m.token)},\"text\":\"send\"}}")
+        assert mcp_target(m,bad,124) is .None
+    }
+    let _=mcp_remember(mut m,dest,view,4,123)
+    assert mcp_target(m,args,124) is .None
+    mcp_clear(mut m)
+    assert mcp_ref(m,"c1") is .None && m.view.nodes.len()==0
+}

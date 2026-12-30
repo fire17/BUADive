@@ -75,6 +75,8 @@ fn review_row(mut r:RunStats,e:Entry)->bool {
         r.started=e.time_us
         r.tool=""
     }
+    let bg=background_code(e,r.tool)
+    if !bg.is_empty() {r.tool=bg.clone()}
     if ev=="Direct" {let prefix="Direct · ";r.tool=diagnostic_tool(name[prefix.len..name.len].clone())}
     if ev=="Dispatch" {r.tool=diagnostic_tool(name)}
     if ev=="Contact lookup" {r.tool="ui_matches"}
@@ -82,13 +84,17 @@ fn review_row(mut r:RunStats,e:Entry)->bool {
     if ev=="Connecting" || ev=="Warm session" {r.tool="planner"}
     if ev=="Mic off" || ev=="Audio recording" {r.tool="voice"}
     let prompt=ev=="Share review" || ev=="Needs approval" || ev=="Review message" || ev=="Choose contact" || ev=="Unclear confirmation"
-    let failure=(ev=="Direct" && e.detail.starts_with("Blocked")) || ev=="Rejected" || ev=="Stopped" || ev=="Partial" || ev=="Access expired" || ev=="Launch mismatch" ||
+    // Launch emits a single receipt. Other local routes emit a terminal Stopped.
+    let failure=(ev=="Background launch" && background_failure(e)) || (ev=="Direct" && e.detail.starts_with("Blocked")) || ev=="Rejected" || ev=="Stopped" || ev=="Partial" || ev=="Access expired" || ev=="Launch mismatch" ||
         (ev=="Audio recording" && e.detail.starts_with("Audio ")) ||
         (ev=="Mic off" && e.detail!="Listening ended" && e.detail!="Microphone off")
     if prompt {r.prompts+=1}
     if failure {r.failures+=1}
     let slow=false
-    if r.counting && (prompt || failure || ev=="Direct" || ev=="Dispatch" || ev=="Complete" || ev=="Finished" || ev=="Cancelled") {
+    // A requested wait is itself the first decision. The requested delay
+    // must not be charged as model latency when a later step completes.
+    let action=ev=="Direct" || ev=="Dispatch" || ev=="Background action" || background_decision(ev)
+    if r.counting && (prompt || failure || action || ev=="Wait" || ev=="Verified" || ev=="Complete" || ev=="Finished" || ev=="Cancelled") {
         r.counting=false
         let ms=(e.time_us-r.started)/1000
         if ms>r.max_ms {r.max_ms=ms}
@@ -96,13 +102,18 @@ fn review_row(mut r:RunStats,e:Entry)->bool {
     }
     if failure || slow || (prompt && r.prompts>1) {r.suspect=r.tool.clone()}
     if r.rows==1 {r.epoch=e.time_us}
-    let phase=if failure {"failed"} else if prompt {"prompt"} else if ev=="Direct" || ev=="Dispatch" {"action"}
+    let phase=if failure {"failed"} else if prompt {"prompt"} else if action {"action"}
+        else if ev=="Observation" || ev=="Window vision" {"observe"} else if ev=="Wait" {"wait"}
+        else if ev=="Recovery" && e.stage==2 {"retry"} else if ev=="View changed" {"verified"}
+        else if ev=="Model response" || ev=="Exact control" {"plan"}
         else if ev=="macOS receipt" || ev=="Verified" {"verified"} else if ev=="Complete" {"complete"}
         else if ev=="Connecting" || ev=="Warm session" {"plan"} else if ev=="Cancelled" {"cancelled"}
         else if ev=="Speech final" {"transcript"} else if ev=="Speech ignored" {"ignored"}
         else if ev=="Typed" || ev=="Voice" || ev=="Request" {"input"} else {""}
     if !phase.is_empty() {
-        let reason=if ev=="Launch mismatch" {"launch_mismatch"} else if failure {diagnostic_reason(e.detail)} else {"none"}
+        let receipt=background_receipt(e)
+        let reason=if ev=="Launch mismatch" {"launch_mismatch"} else if ev=="Rejected" {"invalid_response"}
+            else if !receipt.is_empty() {receipt} else if failure || phase=="retry" {diagnostic_reason(e.detail)} else {"none"}
         let record="${(e.time_us-r.epoch)/1000} $phase ${review_tool(r.tool)} $reason"
         if r.trace.len()>=96 {let _=r.trace.remove(0) ?? return false}
         r.trace.push(record)
@@ -222,5 +233,48 @@ test "private replay outlives the ring and only a single bounded diagnostic reac
         let html=std.sys.Fs.read_regular_bounded("$folder/index.html",1000000)?.to_str() ?? ""
         assert html.contains("&lt;script&gt;") && !html.contains("<script>") && html.contains("252 events")
         assert (std.sys.Fs.lstat(folder)?.mode & 511)==448 && (std.sys.Fs.lstat("$folder/events.jsonl")?.mode & 511)==384
+    }
+}
+
+test "background replay sends only fixed tokens, records verification once and excludes intentional wait latency" {
+    let r=RunStats{}
+    let e=Entry{id:1,run:1,generation:1,stage:0,time_us:1000,cost_us:0,event:"Request",detail:"PRIVATE",
+        provider:"OpenAI",model:REALTIME,target:"Mac",world:World{},planned_by:REALTIME}
+    assert !review_row(mut r,e)
+    e.time_us=9000
+    e.event="Wait"
+    assert !review_row(mut r,e)
+    e.time_us=12009000
+    e.event="Stopped"
+    e.detail="Condition timed out"
+    assert review_row(mut r,e)
+    assert review_signal(r)=="failures=1 prompts=0 slow=0 max_ms=8 tool=bg_wait\n"
+    assert r.trace[1]=="8 wait bg_wait none" && r.trace[2]=="12008 failed bg_wait condition_timeout"
+    e.time_us=13000000
+    e.event="Request"
+    e.detail="PRIVATE"
+    assert !review_row(mut r,e)
+    for kind in ["Window vision","Observation","Model response","Exact control"] {
+        e.event=kind.clone()
+        assert !review_row(mut r,e)
+    }
+    e.time_us=13100000
+    e.event="Background action"
+    e.detail="fill · c123 · Unconfirmed · PRIVATE"
+    assert !review_row(mut r,e)
+    e.event="Verified"
+    e.detail="PRIVATE"
+    assert !review_row(mut r,e)
+    assert r.failures==1 && r.max_ms==100
+    e.event="Background launch"
+    e.detail="Blocked · Foreground changed"
+    assert review_row(mut r,e) && r.failures==2 && r.suspect=="bg_launch"
+    e.event="Windows"
+    e.detail="Blocked · Local operation unavailable"
+    assert !review_row(mut r,e)
+    e.event="Stopped"
+    assert review_row(mut r,e) && r.failures==3 && r.suspect=="bg_windows"
+    for line in r.trace {
+        assert !line.contains("PRIVATE") && !line.contains("c123") && line.split(" ").len()==4
     }
 }

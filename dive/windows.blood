@@ -1,0 +1,213 @@
+namespace dive
+
+// Only an explicit local command can change a window. Its WindowServer ID
+// is resolved again inside the named process. Titles and document names
+// never participate in matching and are not collected.
+struct WindowRequest { op:str="", app:str="", id:str="", a:i64=0, b:i64=0 }
+
+fn windows_request(text:str)->WindowRequest {
+    let key=launch_trim(phrase_key(text),["please","בבקשה"],["please","בבקשה"])
+    if key=="list running apps" || key=="list running applications" || key=="show running apps" ||
+       key=="הצג אפליקציות פתוחות" || key=="אילו אפליקציות פתוחות" {
+        return WindowRequest{op:"apps"}
+    }
+    let bad=WindowRequest{op:"invalid"}
+    for lead in ["list windows in ","show windows in ","הצג חלונות של ","inspect window ","window status ","מצב חלון ",
+                 "resize window ","שנה גודל חלון ","move window ","הזז חלון "] {
+        if !key.starts_with(lead) {continue}
+        if !ax_plain(text,300) {return bad}
+        let op=match lead {
+            "list windows in "|"show windows in "|"הצג חלונות של "=>"list",
+            "inspect window "|"window status "|"מצב חלון "=>"inspect",
+            "resize window "|"שנה גודל חלון "=>"resize",
+            _=>"move"
+        }
+        let body=key[lead.len..key.len].trim()
+        if op=="list" {
+            if !installed_leaf(body) {return bad}
+            return WindowRequest{op,app:body}
+        }
+        let split=body.find(" ") ?? return bad
+        let id=body[0..split].clone()
+        if !id.starts_with("w") || id.len<2 || id.len>11 {return bad}
+        let number=std.text.parse_u64(id[1..id.len]) ?? return bad
+        if number==0 || number>4294967295u64 || id!="w$number" {return bad}
+        let rest=body[split+1..body.len].trim()
+        if !rest.starts_with("in ") && !rest.starts_with("של ") {return bad}
+        let start=if rest.starts_with("של ") {"של ".len} else {3u64}
+        let app=rest[start..rest.len].trim()
+        if op=="inspect" {
+            if !installed_leaf(app) {return bad}
+            return WindowRequest{op,app,id}
+        }
+        let sep=if rest.starts_with("של ") {" ל "} else {" to "}
+        let offset=app.rfind(sep) ?? return bad
+        let name=app[0..offset].trim()
+        if !installed_leaf(name) {return bad}
+        let dims=app[offset+sep.len..app.len].trim()
+        let pair=dims.replace(" by ","x").replace("×","x").replace(",","x")
+        if pair.contains("x") {
+            let parts=pair.split("x")
+            if parts.len()!=2 || parts[0].trim().is_empty() || parts[1].trim().is_empty() {return bad}
+            pair=pair.replace("x"," ")
+        }
+        let values=std.text.split_whitespace(pair)
+        if values.len()!=2 {return bad}
+        let a=std.text.parse_i64(values[0]) ?? return bad
+        let b=std.text.parse_i64(values[1]) ?? return bad
+        if a< -65536 || a>65536 || b< -65536 || b>65536 {return bad}
+        if op=="resize" && (a<64 || a>8192 || b<64 || b>8192) {return bad}
+        return WindowRequest{op,app:name,id,a,b}
+    }
+    WindowRequest{}
+}
+
+fn windows_fit(goal:Rect,visible:Rect)->bool {
+    capture_dimensions(goal) && goal.x>=visible.x && goal.y>=visible.y &&
+    goal.x+goal.w<=visible.x+visible.w && goal.y+goal.h<=visible.y+visible.h
+}
+fn windows_on_screen(goal:Rect)->bool needs {Desk,UI} {
+    let screens=Desk.windowScreens(UI.screens())
+    if Desk.count(screens)==0 {return false}
+    // AX coordinates are relative to the top-left of the primary screen.
+    let primary=Desk.screenBounds(Desk.at(screens,0))
+    for i in 0..Desk.count(screens) {
+        let v=UI.visibleFrame(Desk.at(screens,i))
+        if windows_fit(goal,Rect{x:v.x,y:primary.h-v.y-v.h,w:v.w,h:v.h}) {return true}
+    }
+    false
+}
+fn windows_summary(id:str,r:Rect)->str {
+    "$id · ${r.w.to_i64()}×${r.h.to_i64()} at ${r.x.to_i64()}, ${r.y.to_i64()}"
+}
+fn windows_goal(q:WindowRequest,r:Rect)->Rect {
+    if q.op=="resize" {Rect{x:r.x,y:r.y,w:q.a.to_f64(),h:q.b.to_f64()}}
+    else {Rect{x:q.a.to_f64(),y:q.b.to_f64(),w:r.w,h:r.h}}
+}
+fn windows_same(app:Obj,win:Obj,id:str,pid:i32,front:i32)->bool needs {Desk,Mac} {
+    !Desk.terminatedApp(app) && Desk.pid(app)==pid && tree_pid(win)==pid &&
+    tree_window_id(win)==id && tree_front()==front
+}
+fn windows_adjust(q:WindowRequest,app:Obj,win:Obj,pid:i32,front:i32,r:Rect)->str needs {Desk,Mac,UI,std.sys.Clock} {
+    if !editor_window(win,true) || Desk.hiddenApp(app) {return "Blocked · Not an ordinary visible window"}
+    if attr(win,"AXFullScreen") is .Some(full) {
+        defer Desk.release(full)
+        if Desk.typeOf(full)!=Desk.boolId() || Desk.boolean(full) {return "Blocked · Cannot change a full-screen window"}
+    }
+    let goal=windows_goal(q,r)
+    if !windows_on_screen(goal) {return "Blocked · Use coordinates inside one display’s available area"}
+    if same_capture_bounds(goal,r) {return "Already at ${windows_summary(q.id,r)}"}
+    let size=q.op=="resize"
+    let key=ns(if size {"AXSize"} else {"AXPosition"})
+    let writable=0u8
+    if Desk.treeSettable(win,key,mut writable)!=0 || writable==0 {return "Blocked · Window does not support this change"}
+    let pt=Point{x:q.a.to_f64(),y:q.b.to_f64()}
+    let kind=if size {2u32} else {1u32}
+    let .Some(value)=Desk.position(kind,mut pt) else {return "Blocked · Invalid geometry"}
+    defer Desk.release(value)
+    let .Some(fresh)=gesture_bounds(win) else {return "Blocked · Window disappeared"}
+    if !same_capture_bounds(fresh,r) || !windows_same(app,win,q.id,pid,front) {return "Blocked · Window changed"}
+    // A single AX write, never a raise, focus change, drag or key event.
+    if Desk.set(win,key,value)!=0 {return "Blocked · Window change unconfirmed"}
+    for pass in 0..5u64 {
+        if pass>0 {std.sys.Clock.sleep(std.time.millis(25))}
+        let .Some(after)=gesture_bounds(win) else {break}
+        if !windows_same(app,win,q.id,pid,front) {return "Blocked · Window or foreground changed"}
+        if same_capture_bounds(after,goal) {return "Verified ${windows_summary(q.id,after)}"}
+    }
+    "Blocked · App did not report the requested geometry"
+}
+
+fn windows_running(front:i32)->str needs {Desk,Mac} {
+    let apps=Desk.apps(workspace())
+    let rows:Vec<str>=[]
+    for i in 0..Desk.count(apps) {
+        let app=Desk.at(apps,i)
+        if Desk.policy(app)!=0 || Desk.terminatedApp(app) {continue}
+        let .Some(raw)=Desk.name(app) else {continue}
+        let label=unpack(raw)
+        let pid=Desk.pid(app)
+        if !ax_plain(label,120) || pid<=0 {continue}
+        let state=if pid==front {"front"} else if Desk.hiddenApp(app) {"hidden"} else {"background"}
+        rows.push("$label · $pid · $state")
+    }
+    if rows.len()==0 {"No running desktop applications"} else {std.text.join(rows,"\n")}
+}
+
+fn windows_command(raw:str)->str needs {Desk,Mac,IO,UI,std.sys.Clock} {
+    let req=windows_request(raw)
+    if req.op.is_empty() {return ""}
+    if req.op=="invalid" {return "Blocked · Specify the exact window ID and app name"}
+    let front=tree_front()
+    if front<=0 {return "Blocked · Foreground unavailable"}
+    if req.op=="apps" {return windows_running(front)}
+    if !Desk.trusted() {return "Blocked · Accessibility unavailable"}
+    let name=watch_app(req.app,MacState{})
+    if name.is_empty() {return "Blocked · Name a running app"}
+    let .Some(app)=running(name) else {return "Blocked · Cannot bind one running app"}
+    let pid=Desk.pid(app)
+    let root=Desk.application(pid)
+    defer Desk.release(root)
+    if Desk.limit(root,0.05)!=0 {return "Blocked · Cannot inspect the app"}
+    let .Some(items)=attr(root,"AXWindows") else {return "Blocked · Window list unavailable"}
+    defer Desk.release(items)
+    if Desk.typeOf(items)!=Desk.arrayId() {return "Blocked · Invalid window list"}
+    let rows:Vec<str>=[]
+    let until=now()+500000
+    for i in 0..Desk.count(items) {
+        if now()>until {return "Blocked · Window lookup timed out"}
+        let win=Desk.at(items,i)
+        if tree_pid(win)!=pid || Desk.limit(win,0.05)!=0 {continue}
+        let id=tree_window_id(win)
+        if id.is_empty() || req.op!="list" && id!=req.id {continue}
+        let state="unknown"
+        if attr(win,"AXMinimized") is .Some(flag) {
+            defer Desk.release(flag)
+            if Desk.typeOf(flag)==Desk.boolId() {state=if Desk.boolean(flag) {"minimized"} else {"open"}}
+        }
+        if Desk.hiddenApp(app) {state="hidden"}
+        let .Some(r)=gesture_bounds(win) else {
+            if req.op=="resize" || req.op=="move" {return "Blocked · Window geometry unavailable"}
+            rows.push("$id · $state")
+            continue
+        }
+        if req.op=="resize" || req.op=="move" {
+            if state!="open" {return "Blocked · Window is not open"}
+            return windows_adjust(req,app,win,pid,front,r)
+        }
+        rows.push("${windows_summary(id,r)} · $state")
+    }
+    if tree_front()!=front || Desk.terminatedApp(app) {return "Blocked · App or foreground changed"}
+    if rows.len()==0 {
+        if req.op=="list" {return "$name · No accessible windows"}
+        return "Blocked · Window not found in $name"
+    }
+    let text=std.text.join(rows,"\n")
+    "$name · PID $pid\n$text"
+}
+
+test "window commands identify a specific named app and exact window" {
+    assert windows_request("List running apps!").op=="apps"
+    assert windows_request("Show windows in Example Viewer.").app=="example viewer"
+    assert windows_request("Inspect window W42 in Example Viewer").id=="w42"
+    let q=windows_request("Resize window W42 in Example Viewer to 840x500")
+    assert q.op=="resize" && q.app=="example viewer" && q.id=="w42" && q.a==840 && q.b==500
+    let m=windows_request("הזז חלון w53 של מחשבון ל -1250, 80")
+    assert m.op=="move" && m.app=="מחשבון" && m.id=="w53" && m.a== -1250 && m.b==80
+    assert windows_request("Open Example").op.is_empty()
+    for text in ["move window w0 in Test to 20 30","resize window w012 in Test to 800 600",
+                 "move window w42 in Test to 12 13 then click","resize window w42 in Test to -50 200",
+                 "move window w42 in /tmp/App to 0 0","move window w4294967296 in Test to 1 2",
+                 "resize window w42 to 500 600","move window w42 in Test to 0","resize window w42 in Test to 500xx300"] {
+        assert windows_request(text).op=="invalid"
+    }
+}
+test "window requests preserve the other axis pair and fit one visible display" {
+    let r=Rect{x:20.0,y:70.0,w:800.0,h:600.0}
+    let v=Rect{x: -1440.0,y:30.0,w:1440.0,h:840.0}
+    let moved=windows_goal(WindowRequest{op:"move",a: -800,b:30},r)
+    assert moved.w==800.0 && moved.h==600.0 && windows_fit(moved,v)
+    let resized=windows_goal(WindowRequest{op:"resize",a:801,b:600},moved)
+    assert resized.x== -800.0 && resized.y==30.0 && !windows_fit(resized,v)
+    assert !windows_fit(windows_goal(WindowRequest{op:"move",a: -850,b:29},r),v)
+}

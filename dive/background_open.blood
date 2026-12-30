@@ -1,0 +1,107 @@
+namespace dive
+
+// Resolve a literal application installed in an approved system directory.
+// No paths, shell commands, URLs, or model-supplied arguments reach LaunchServices.
+fn background_open_name(text:str)->str {
+    if text.len>280 {return ""}
+    let ask=launch_trim(phrase_key(text),["please","can you","could you","בבקשה","אנא"],["please","בבקשה"])
+    for start in ["open ","launch ","start ","פתח ","הפעל ","תפתח ","תפעיל "] {
+        if !ask.starts_with(start) {continue}
+        let body=launch_trim(ask[start.len..ask.len].trim(),["the app","לי","את","האפליקציה"],[])
+        for suffix in [" in the background"," in background"," without taking focus"," ברקע"," בלי לקחת פוקוס"] {
+            if !body.ends_with(suffix) || body.len<=suffix.len {continue}
+            let name=body[0..body.len-suffix.len].trim()
+            for split in [" and "," then "," or "," --"," ואז "," או "," וגם "," ושלח "] {
+                if name.contains(split) {return ""}
+            }
+            if !installed_leaf(name) {return ""}
+            let known=launch_name(name)
+            if !known.is_empty() {return known.clone()}
+            if installed_guard(name,"") {return name.clone()}
+            return ""
+        }
+    }
+    ""
+}
+
+struct QuietTarget { name:str, id:str, url:Obj }
+fn quiet_target(raw:str)->Option<QuietTarget> needs {Desk,Mac,IO} {
+    if !installed_leaf(raw) {return .None}
+    let known=launch_name(raw)
+    if !known.is_empty() {
+        let id=native_bundle(known)
+        let .Some(url)=Desk.appURL(workspace(),ns(id)) else {return .None}
+        let .Some(bundle)=Desk.bundle(Desk.bundles(),url) else {return .None}
+        let .Some(identifier)=Desk.identifier(bundle) else {return .None}
+        if id.is_empty() || unpack(identifier)!=id {return .None}
+        let .Some(location)=Desk.urlPath(url) else {return .None}
+        let path=unpack(location)
+        if !path.ends_with(".app") || !plain_location(path) {return .None}
+        if !path.starts_with("/Applications/") && !path.starts_with("/System/Applications/") &&
+            !path.starts_with("/System/Library/CoreServices/") {return .None}
+        let .Some(binary)=Desk.executablePath(bundle) else {return .None}
+        let file=unpack(binary)
+        if !file.starts_with("$path/Contents/MacOS/") || !plain_location(file) {return .None}
+        return .Some(QuietTarget{name:known,id,url})
+    }
+    if !installed_guard(raw,"") {return .None}
+    let query=std.text.ascii_lower_str(raw)
+    let hits=InstalledHit{}
+    for dir in DISCOVERY_DIRS {
+        let .Some(entries)=Desk.names(IO.manager(IO.files()),ns(dir),0) else {return .None}
+        for i in 0..Desk.count(entries) {
+            discover_candidate(mut hits,dir,unpack(Desk.at(entries,i)),query)
+        }
+    }
+    if hits.count!=1 {return .None}
+    let id=installed_bundle(hits.path,hits.name)
+    if id.is_empty() {return .None}
+    let url=Desk.fileURL(Desk.urls(),ns(hits.path))
+    .Some(QuietTarget{name:hits.name.clone(),id,url})
+}
+
+fn quiet_verify(mut dest:MacState,target:QuietTarget,app:Obj,front:i32)->str needs {Desk,Mac} {
+    let pid=Desk.pid(app)
+    if pid<=0 || Desk.terminatedApp(app) {return "Blocked · Target no longer running"}
+    let .Some(raw)=Desk.identifier(app) else {return "Blocked · Unknown bundle"}
+    let .Some(url)=Desk.bundleLocation(app) else {return "Blocked · Unknown installation"}
+    if unpack(raw)!=target.id || !Desk.equal(url,target.url) {return "Blocked · Background app identity changed"}
+    if pid==front || Desk.activeApp(app) || tree_front()!=front {return "Blocked · Foreground changed"}
+    dest=MacState{name:target.name.clone(),pid}
+    "Observed ${target.name} · PID $pid"
+}
+fn quiet_open(mut dest:MacState,name:str) ->str needs {Desk,Mac,IO} {
+    dest=MacState{}
+    let front=tree_front()
+    if front<=0 {return "Blocked · Unknown foreground"}
+    let .Some(target)=quiet_target(name) else {return "Blocked · Need one verified installed app"}
+    let instances=Desk.qlInstances(Desk.qlApps(),ns(target.id))
+    if Desk.count(instances)>1 {return "Blocked · Multiple running instances"}
+    if Desk.count(instances)==1 {
+        // Existing apps need no reopen event, which could raise a window.
+        return quiet_verify(mut dest,target,Desk.at(instances,0),front)
+    }
+    if tree_front()!=front {return "Blocked · Foreground changed"}
+    // NSWorkspaceLaunchWithoutActivation | NSWorkspaceLaunchWithoutAddingToRecents.
+    // No error presentation, new instance, hiding or activating fallback.
+    let .Some(app)=Desk.qlLaunch(workspace(),target.url,0x300,Desk.wvEmpty(IO.maps()),0) else {
+        return "Blocked · Cannot start the application in the background"
+    }
+    quiet_verify(mut dest,target,app,front)
+}
+// This receipt confirms only the process. The next operation independently
+// verifies frontmost process, target PID, AX window and current controls.
+fn background_open(mut dest:MacState,name:str)->str needs {Desk,Mac,IO,UI,std.sys.Clock} {
+    quiet_open(mut dest,name)
+}
+
+test "background open requires an explicit named launch and rejects paths or compound commands" {
+    assert background_open_name("Open Test-Viewer in the background.")=="test-viewer"
+    assert background_open_name("Launch Example App without taking focus")=="example app"
+    assert background_open_name("תפתח לי את המחשבון ברקע בבקשה")=="Calculator"
+    for bad in ["open Example","run Example in background","open /tmp/App in background",
+        "open Example and click Save in background","launch Terminal in the background",
+        "open Example --help in background","don't launch Example in background"] {
+        assert background_open_name(bad).is_empty()
+    }
+}

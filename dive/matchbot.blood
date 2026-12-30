@@ -33,14 +33,17 @@ fn game_stop(mut g:MatchBot) needs {IO,UI} {
     g.active=false
     g.hold=false
 }
+fn game_scored(msg:str)->bool {
+    msg=="1-0 · White wins" || msg.starts_with("Daily score · ") || msg=="See scoreboard"
+}
 fn game_end(mut g:MatchBot,msg:str) needs {IO,UI,Mac,std.sys.Clock,std.sys.Fs} {
-    if !g.web.sid.is_empty() && g.web.worker.len()==0 && g.moves.len()==0 {
+    if !g.web.sid.is_empty() && g.web.worker.len()==0 && (g.moves.len()==0 || g.web.headless) {
         if pilot_start(mut g.web,g.dir,"quit","") {
             g.phase="closing";g.last=msg.clone();return
         }
     }
     game_stop(mut g)
-    let scored=msg=="1-0 · White wins" || msg.starts_with("Daily score · ") || msg=="See scoreboard"
+    let scored=game_scored(msg)
     game_line(mut g,if scored { "Finished" } else { "Stopped" },msg)
 }
 fn begin_bot(mut g:MatchBot,dir:str,mode:str,scratch:str) needs {Mac,UI,IO,std.sys.Clock,std.sys.Fs} {
@@ -120,7 +123,7 @@ fn bot_tick(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
     if g.web.worker.len()>0 {
         let response=pilot_poll(mut g.web)
         if response.is_empty() { return }
-        if step=="closing" { let reason=g.last.clone();game_stop(mut g);game_line(mut g,"Stopped",reason);return }
+        if step=="closing" { let reason=g.last.clone();game_stop(mut g);game_line(mut g,if game_scored(reason) {"Finished"} else {"Stopped"},reason);return }
         if krill_preflight_retry(g,step,response) && now()-g.stamp<12000000 {
             g.retries+=1
             game_line(mut g,"Checking daily start","Waiting for the welcome screen")
@@ -150,17 +153,26 @@ fn bot_tick(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
         g.retries+=1
         if g.retries>14 {game_end(mut g,"No verified White game against Martin");return}
         if g.retries==1 {game_line(mut g,"Game page","Guest session is open")}
+        let low=std.text.ascii_lower_str(t)
+        if low.contains("verify you are human") || low.contains("verify you are a human") || low.contains("security verification") || low.contains("enable javascript and cookies") || low.contains("access denied") {
+            game_end(mut g,"Guest page requires browser verification")
+            return
+        }
         if t.contains("Play the bots") && t.contains("Start") {
             web_step(mut g,"xpath","//button[.//text()[normalize-space(.)='Start']]","intro");return
         }
-        if g.retries<5 {
+        if t.contains("Options") {
             web_step(mut g,"xpath","//*[text()[normalize-space(.)='Options']]","settings found");return
         }
         later(mut g,"observe page",600);return
     }
     if step=="intro" {click_one(mut g,"after intro");return}
     if step=="after intro" {later(mut g,"observe page",600);return}
-    if step=="settings found" {click_one(mut g,"settings open");return}
+    if step=="settings found" {
+        if ids.len()==0 {later(mut g,"observe page",550);return}
+        click_one(mut g,"settings open")
+        return
+    }
     if step=="settings open" {later(mut g,"settings body",530);return}
     if step=="settings body" {web_step(mut g,"text",g.body.clone(),"options");return}
     if step=="options" {
@@ -283,7 +295,9 @@ fn bot_tick(mut g:MatchBot) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock} {
 }
 fn match_check(dir:str,mode:str,scratch:str) needs {IO,UI,Mac,std.sys.Fs,std.sys.Clock,std.sys.Stdio} fails {std.sys.IoError} {
     let g=MatchBot {}
-    begin_bot(mut g,dir,mode,scratch)
+    let name=if mode=="quiet-chess" {"chess"} else if mode=="quiet-krillion" {"krillion"} else {mode.clone()}
+    begin_bot(mut g,dir,name,scratch)
+    g.web.headless=mode.starts_with("quiet-")
     defer game_stop(mut g)
     let prior=0u64
     while g.active {

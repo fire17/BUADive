@@ -3,6 +3,53 @@ namespace dive
 // Bind input to a verified process. The session checks each tool's review
 // policy before dispatch. No arbitrary paths, interpreter or clipboard reads.
 extern service Desk {
+    @objc("prepareForNewContentsWithOptions:") fn clipPrepare(board:Obj,opts:u64)->i64
+    @objc("writeObjects:") fn clipWrite(board:Obj,objects:Obj)->bool
+    @objc("pasteboardItems") fn clipItems(board:Obj)->Option<Obj>
+    @objc("stringForType:") fn clipString(item:Obj,kind:Obj)->Option<Obj>
+    @objc("changeCount") fn clipCount(board:Obj)->i64
+    @objc("types") fn clipTypes(item:Obj)->Obj
+    @objc("absoluteString") fn clipURL(url:Obj)->Obj
+    @objc("frontmostApplication") fn treeFront(workspace:Obj)->Option<Obj>
+    @objc("numberWithDouble:") fn treeDouble(cls:Obj,v:f64)->Obj
+    @objc("doubleValue") fn treeNumber(value:Obj)->f64
+    fn treeHold(o:Obj)->Obj = "CFRetain"
+    fn treeSettable(o:Obj,k:Obj,mut result:u8)->i32 = "AXUIElementIsAttributeSettable"
+    fn treeToken(o:Obj)->u64 = "CFHash"
+    fn treeOwner(o:Obj,mut pid:i32)->i32 = "AXUIElementGetPid"
+    fn wvPermitted()->bool = "CGPreflightScreenCaptureAccess"
+    fn surface(win:Obj,mut id:u32)->i32 = "_AXUIElementGetWindow"
+    fn wvInfo(options:u32,id:u32)->Option<Obj> = "CGWindowListCopyWindowInfo"
+    fn wvCapture(move bounds:Rect,options:u32,id:u32,flags:u32)->Option<Obj> = "CGWindowListCreateImage"
+    fn wvWidth(o:Obj)->u64 = "CGImageGetWidth"
+    fn wvHeight(o:Obj)->u64 = "CGImageGetHeight"
+    fn wvRelease(o:Obj) = "CGImageRelease"
+    fn wvBitmap(data:u64,w:u64,h:u64,bits:u64,row:u64,space:Obj,flags:u32)->Option<Obj> = "CGBitmapContextCreate"
+    fn wvSnapshot(ctx:Obj)->Option<Obj> = "CGBitmapContextCreateImage"
+    @objc_class("NSBitmapImageRep") fn wvReps()->Obj
+    @objc("initWithCGImage:") fn wvRep(o:Obj,image:Obj)->Option<Obj>
+    @objc("dictionary") fn wvEmpty(o:Obj)->Obj
+    @objc("representationUsingType:properties:") fn wvEncode(o:Obj,kind:u64,options:Obj)->Option<Obj>
+    @objc("writeToFile:atomically:") fn wvSave(o:Obj,path:Obj,atomically:bool)->bool
+    fn wvSpace() -> Obj = "CGColorSpaceCreateDeviceRGB"
+    fn wvContext(@ptr mut data: [u8],w: u64,h: u64,bits: u64,row: u64,space: Obj,info: u32) -> Option<Obj> = "CGBitmapContextCreate"
+    fn wvDraw(ctx: Obj,move rect: Rect,image: Obj) = "CGContextDrawImage"
+    fn wvClose(ctx: Obj) = "CGContextRelease"
+    fn wvFree(space: Obj) = "CGColorSpaceRelease"
+    @objc("launchApplicationAtURL:options:configuration:error:")
+    fn qlLaunch(o:Obj,url:Obj,flags:u64,configuration:Obj,error:u64)->Option<Obj>
+    @objc_class("NSRunningApplication") fn qlApps()->Obj
+    @objc("runningApplicationsWithBundleIdentifier:") fn qlInstances(cls:Obj,id:Obj)->Obj
+    @objc("screens") fn windowScreens(cls:Obj)->Obj
+    @objc("frame") fn screenBounds(screen:Obj)->Rect
+    @objc_class("NSPanel") fn markerPanels()->Obj
+    @objc("setIgnoresMouseEvents:") fn markerPass(o:Obj,yes:bool)
+    @objc("setOpaque:") fn markerOpaque(o:Obj,yes:bool)
+    @objc("setHasShadow:") fn markerShadow(o:Obj,yes:bool)
+    @objc("setHidesOnDeactivate:") fn markerHides(o:Obj,yes:bool)
+    @objc("setExcludedFromWindowsMenu:") fn markerExclude(o:Obj,yes:bool)
+    @objc("setLevel:") fn markerLevel(o:Obj,level:i64)
+    @objc("orderFront:") fn markerOrder(o:Obj,sender:u64)
     @objc("terminate") fn requestQuit(o:Obj)->bool
     @objc("isActive") fn activeApp(o:Obj)->bool
     @objc("isHidden") fn hiddenApp(o:Obj)->bool

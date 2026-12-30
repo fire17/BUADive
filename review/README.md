@@ -15,7 +15,7 @@ mkdir -p "$base"/{Inbox,Pending,Retry,Reviewed,Failed}
 lovec test review --engine native
 MACOSX_DEPLOYMENT_TARGET=14.4 lovec build --release --target macos-arm64 review.main -o "$PWD/target/DiveReviewWatch"
 install -m 700 target/DiveReviewWatch "$support/DiveReviewWatch"
-for name in session closing gestures launch contact controls engine realtime listen policy; do
+for name in session closing gestures launch contact controls engine realtime listen policy background background_open tree conditions windowvision grounding navigate windows markers tabs; do
   install -m 600 "dive/$name.blood" "$support/Source/dive/$name.blood"
 done
 for job in retry diagnosis review; do

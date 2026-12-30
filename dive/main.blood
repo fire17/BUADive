@@ -10,8 +10,25 @@ pub fn main() fails { std.os.Errno, std.sys.IoError, love.Error } {
         if args.len()==2 && args[0]=="--compare" { compare_art(args[1])? }
         if args.len()==2 && args[0]=="--scene" { scene(args[1],6,3)? }
         let _ = IO.ignore(13,1)
+        if args.len()==1 && (args[0]=="--mcp" || args[0]=="mcp") {mcp_stdio();Mac.drain(p);return}
         let dir = std.os.temp_dir(std.sys.temp_dir(),"buadive")?
         defer { let _ = std.os.remove_all(dir) ?? () }
+        if args.len()==2 && args[0]=="--focus-proof" {focus_proof(std.text.parse_u64(args[1]) ?? 0)?}
+        if args.len()==3 && args[0]=="--background-voice" {
+            let voice=background_transcript(dir,args[2])?
+            if voice.is_empty() {std.sys.Stdio.write_out("No verified transcript · no action\n")?}
+            if !voice.is_empty() && installed_leaf(args[1]) && !args[1].contains(",") && !args[1].contains(":") {
+                background_check(dir,args[1],voice)?
+            }
+        }
+        if args.len()==2 && args[0]=="--project-headless" {project_check(dir,args[1])?}
+        if args.len()==2 && args[0]=="--background-open" {quiet_check(args[1])?}
+        if args.len()==2 && args[0]=="--background-command" {background_check(dir,"",args[1])?}
+        if args.len()==3 && args[0]=="--background" {background_check(dir,args[1],args[2])?}
+        if args.len()==2 && (args[0]=="--play-bot-headless" || args[0]=="--daily-headless") {
+            std.sys.Fs.create_dir(args[1])?
+            match_check(args[1],if args[0]=="--play-bot-headless" {"quiet-chess"} else {"quiet-krillion"},dir)?
+        }
         if args.len()==2 && args[0]=="--play-bot" { std.sys.Fs.create_dir(args[1])?;match_check(args[1],"chess",dir)? }
         if args.len()==2 && args[0]=="--daily" {std.sys.Fs.create_dir(args[1])?;match_check(args[1],"krillion",dir)?}
         if args.len()==1 && args[0]=="--fish" { fish_check(dir)? }
@@ -27,8 +44,10 @@ pub fn main() fails { std.os.Errno, std.sys.IoError, love.Error } {
         if args.len()>0 && args[0]=="--original" { upstream_check(dir)? }
         if args.len()>0 && args[0]=="--feedback" { feedback_check(dir)? }
         if args.len()>0 && args[0]=="--ui-check" { ui_check(dir)? }
-        if args.len() == 0 { simple(dir,"")? }
-        else if args.len()==2 && args[0]=="--rehearse" { simple(dir,args[1])? }
+        if args.len() == 0 { simple(dir,"",false)? }
+        else if args.len()==1 && args[0]=="--standby" {simple(dir,"",true)?}
+        else if args.len()==1 && args[0]=="--home-status" {home_status()?}
+        else if args.len()==2 && args[0]=="--rehearse" { simple(dir,args[1],false)? }
         else if args[0]=="--activity" { app(dir,false,false,false,"")? }
         else if args[0]=="--demo" { app(dir,true,false,false,"")? }
         else if args[0]=="--live-sample" { app(dir,false,true,false,"")? }

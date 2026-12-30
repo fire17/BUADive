@@ -40,6 +40,7 @@ fn act(mut sh: Shell,mut s: Session,mut draft: Binding,id: str) needs { Desk,IO,
         else if !(id.starts_with("tab") || id=="older" || id=="latest" || id=="follow" || id=="copy" || id.starts_with("entry") || id.starts_with("path")) {return}
     }
     if id=="stop" {
+        hide_numbers(mut s.markers)
         if s.watch.active {watch_stop(mut s,"Watch stopped")}
         if s.speech.len()>0 { listen_stop(mut s) }
         close_worker(mut s.show.music)

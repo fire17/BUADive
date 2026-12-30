@@ -1,0 +1,110 @@
+namespace dive
+
+// A wait is one step of a scoped background task. The caller owns the
+// pinned PID, window, deadline and cancellation. No model or sleep here.
+struct AxCondition {label:str="",kind:str="invalid",timeout_us:u64=12000000}
+
+fn condition_request(raw:str)->Option<AxCondition> {
+    let key=phrase_key(raw)
+    let rest=""
+    for prefix in ["wait until ","wait for ","watch until ","watch for ","המתן עד ש","חכה עד ש","תחכה עד ש","המתן ל","חכה ל"] {
+        if key.starts_with(prefix) {rest=key[prefix.len..key.len].trim();break}
+    }
+    if rest.is_empty() {
+        if key=="wait" || key.starts_with("wait ") || key.starts_with("watch ") {return .Some(AxCondition{})}
+        return .None
+    }
+    let c=AxCondition{kind:"present"}
+    // Upstream watch_dom uses 12 s by default and caps waits at 30 s.
+    for sep in [" within "," תוך "] {
+        let start=rest.find(sep) ?? continue
+        let budget=rest[start+sep.len..rest.len].trim()
+        let parts=budget.split(" ")
+        if parts.len()!=2 || (parts[1]!="seconds" && parts[1]!="second" && parts[1]!="שניות") {return .Some(AxCondition{})}
+        let n=std.text.parse_u64(parts[0]) ?? return .Some(AxCondition{})
+        if n==0 {return .Some(AxCondition{})}
+        c.timeout_us=if n>30 {30000000} else {n*1000000}
+        rest=rest[0..start].trim()
+        break
+    }
+    for suffix in [" is selected"," to be selected"," is enabled"," to be enabled"," is absent"," is gone"," disappears"," to disappear",
+                   " is visible"," is present"," appears"," to appear"," נבחר"," נבחרה"," זמין"," זמינה"," נעלם"," נעלמה"," מופיע"," מופיעה"] {
+        if !rest.ends_with(suffix) {continue}
+        c.kind=match suffix {
+            " is selected"|" to be selected"|" נבחר"|" נבחרה"=>"selected",
+            " is enabled"|" to be enabled"|" זמין"|" זמינה"=>"enabled",
+            " is absent"|" is gone"|" disappears"|" to disappear"|" נעלם"|" נעלמה"=>"absent",
+            _=>"present"
+        }
+        rest=rest[0..rest.len-suffix.len].trim()
+        break
+    }
+    if rest.len>=2 && rest.starts_with("\"") && rest.ends_with("\"") {rest=rest[1..rest.len-1].trim()}
+    if !ax_plain(rest,96) || rest.contains("\"") || tree_sensitive(rest) {return .Some(AxCondition{})}
+    c.label=rest
+    .Some(c)
+}
+
+fn condition_met(c:AxCondition,view:TreeView)->bool {
+    if !tree_usable(view) || c.label.is_empty() {return false}
+    let seen=false
+    let matched=false
+    let named=false
+    for n in view.nodes {
+        if !tree_control(n.role) || n.label.trim().is_empty() {continue}
+        named=true
+        if std.text.ascii_lower_str(n.label.trim())!=c.label {continue}
+        // Missing geometry and duplicate labels are inconclusive, even for absence.
+        if seen || n.w<=0 || n.h<=0 {return false}
+        seen=true
+        matched=match c.kind {
+            "enabled"=>n.enabled && n.state!="disabled",
+            "selected"=>n.state=="on" && (n.role=="AXTab" || n.role=="AXRadioButton" || n.role=="AXButton"),
+            "present"=>true,
+            _=>false
+        }
+    }
+    if c.kind=="absent" {named && !seen} else {matched}
+}
+
+fn parsed_wait(text:str)->AxCondition {
+    let .Some(c)=condition_request(text) else {assert false;return AxCondition{}}
+    c
+}
+test "scoped waits preserve the next step and bound custom timeouts" {
+    let steps=goal_parts("wait until Memory is selected then select CPU")
+    let c=parsed_wait(steps[0])
+    assert steps.len()==2 && steps[1]=="select CPU" && c.kind=="selected" && c.label=="memory"
+    assert c.timeout_us==12000000
+    assert parsed_wait("watch for Reload to be enabled within 90 seconds").timeout_us==30000000
+    assert parsed_wait("wait for Reload within 1 second").timeout_us==1000000
+    assert parsed_wait("wait until Other appears within 0 seconds").kind=="invalid"
+    assert parsed_wait("wait until password disappears").kind=="invalid"
+    assert condition_request("select CPU") is .None
+    let he=parsed_wait("חכה עד שזיכרון נבחר תוך 3 שניות")
+    assert he.timeout_us==3000000 && he.label=="זיכרון" && he.kind=="selected"
+}
+test "conditions need complete, unambiguous AX evidence, including for absence" {
+    let v=TreeView{pid:21,front:32,window:"w1",nodes:[
+        TreeNode{id:"a",role:"AXTab",label:"Network",state:"off",w:20,h:10},
+        TreeNode{id:"b",role:"AXButton",label:"Network status",state:"disabled",w:12,h:11}
+    ]}
+    let selected=parsed_wait("wait until Network is selected")
+    let enabled=parsed_wait("wait until Network is enabled")
+    let gone=parsed_wait("watch for Network to disappear")
+    assert condition_met(parsed_wait("wait for Network"),v)
+    assert !condition_met(selected,v) && !condition_met(enabled,v) && !condition_met(gone,v)
+    v.nodes[0].state="on"
+    v.nodes[0].enabled=true
+    assert condition_met(selected,v) && condition_met(enabled,v)
+    v.nodes[1].label="Network"
+    assert !condition_met(selected,v) && !condition_met(enabled,v)
+    v.nodes[1].label="Network status"
+    v.nodes[0].label="Wi-Fi"
+    assert condition_met(gone,v)
+    v.partial=true
+    assert !condition_met(gone,v)
+    v.partial=false
+    v.error="Window changed"
+    assert !condition_met(gone,v)
+}

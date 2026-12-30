@@ -1,6 +1,6 @@
 namespace dive
 
-const EXAMPLES:[str;27]=[
+const EXAMPLES:[str;36]=[
     "Calculate 37 times 19","פתח את המחשבון ותחשב 8 כפול 12","Open Dictionary and search for glacier",
     "Open Clock","Watch Clock","Select tab Stopwatch",
     "Open TextEdit and type Hello","Shortcut cmd+a","Shortcut cmd+f",
@@ -9,7 +9,10 @@ const EXAMPLES:[str;27]=[
     "Look at my screen","Play chess","Play Krillion",
     "Check access","Show logs","Show map",
     "Use mini","Use RealTalk","Use direct",
-    "Move 60 95","Click 20 95","Drag 7 95 to 90 95"
+    "Move 60 95","Click 20 95","Drag 7 95 to 90 95",
+    "Open Dictionary in the background","In Dictionary, find the view for synonyms","In Dictionary, select Dictionary",
+    "List running apps","List windows in Dictionary","In Dictionary, which tab is selected?",
+    "Remember route: take the train","Recall route","Search memory train"
 ]
 fn example_pages()->u64 {EXAMPLES.len/3}
 fn example_step(index:u64,key:str)->u64 {
@@ -31,7 +34,8 @@ test "voice and buttons reach every example page" {
 fn examples_title(index:u64)->str {
     match index {
         1=>"Everyday tasks",2=>"Watch an app",3=>"Text and shortcuts",4=>"Draw and export",
-        5=>"Open a chat",6=>"Screen and games",7=>"Troubleshooting",8=>"Change model",_=>"TextEdit gestures"
+        5=>"Open a chat",6=>"Screen and games",7=>"Troubleshooting",8=>"Change model",9=>"TextEdit gestures",
+        10=>"Work in the background",11=>"Inspect windows",_=>"Local memory"
     }
 }
 fn examples_tip(index:u64)->str {
@@ -39,6 +43,9 @@ fn examples_tip(index:u64)->str {
         2=>"Run these in order. Say “Stop watching” to end.",
         3=>"Open a new document first.",
         9=>"Points from top left. Drag unselected text.",
+        10=>"Change the app and goal to try your own.",
+        11=>"Read controls without switching apps.",
+        12=>"Notes stay in Application Support on this Mac.",
         4=>"Run the demo first. Files go to Downloads.",
         5=>"Replace Dana. “Send her…” sends immediately.",
         6=>"Screen previews stay local until you share.",

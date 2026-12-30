@@ -1,0 +1,45 @@
+namespace dive
+
+// A local installation probe for the running Dive home window. Return only
+// readiness flags, never typed contents, observed labels or session details.
+struct HomeProbe { mic_off:bool=false, ready:bool=false, fields:u64=0, blank:bool=true, seen:u64=0, partial:bool=false }
+fn probe_home(mut p:HomeProbe,element:Obj,depth:u64) needs {Desk,Mac,UI} {
+    if depth>12 || p.seen>=180 {p.partial=true;return}
+    p.seen+=1
+    let role=ax_text(element,"AXRole")
+    if role=="AXTextField" || role=="AXTextArea" {
+        p.fields+=1
+        if ax_value(element)!=.Some("") {p.blank=false}
+        return
+    }
+    if role=="AXStaticText" {
+        let text=ax_text(element,"AXValue")
+        if text=="Mic off" {p.mic_off=true}
+        if text=="What can I do?" || text=="Ready" || text=="Stopped" {p.ready=true}
+        return
+    }
+    let .Some(children)=ax_children(element) else {return}
+    defer Desk.release(children)
+    if Desk.typeOf(children)!=Desk.arrayId() || Desk.count(children)>180 {p.partial=true;return}
+    for i in 0..Desk.count(children) {
+        probe_home(mut p,Desk.at(children,i),depth+1)
+    }
+}
+fn home_status() needs {Desk,Mac,UI,std.sys.Stdio} fails {std.sys.IoError} {
+    let apps=Desk.qlInstances(Desk.qlApps(),ns("io.github.fire17.BUADiveLove"))
+    let ready=false
+    if Desk.trusted() && Desk.count(apps)==1 {
+        let app=Desk.at(apps,0)
+        let root=Desk.application(Desk.pid(app))
+        defer Desk.release(root)
+        let _=Desk.limit(root,0.12)
+        if tree_window(root) is .Some(win) {
+            defer Desk.release(win)
+            let p=HomeProbe{}
+            if ax_text(win,"AXTitle")=="Dive" {probe_home(mut p,win,0)}
+            ready=p.mic_off && p.ready && p.fields==1 && p.blank && !p.partial
+            std.sys.Stdio.write_out("Mic off ${p.mic_off} · empty field ${p.fields==1 && p.blank} · idle status ${p.ready} · background ${!Desk.activeApp(app)}\n")?
+        }
+    }
+    std.sys.Stdio.write_out("Instances ${Desk.count(apps)} · idle home $ready\n")?
+}

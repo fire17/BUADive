@@ -17,6 +17,9 @@ const DIAGNOSTIC_LIMIT:u64=1048576
 fn diagnostic_tool(v:str) -> str {
     if v=="ui_ready" {return "ui_verify"}
     match v {
+        "bg_launch"|"bg_scan"|"bg_wait"|"bg_vision"|"bg_ground"|"bg_navigate"|"bg_task"|
+        "bg_select"|"bg_toggle"|"bg_press"|"bg_fill"|"bg_adjust"|"bg_scroll"|"bg_act"|
+        "bg_markers"|"bg_windows"|"bg_tabs"=>v.clone(),
         "close_window"|"quit_app"|"pointer_move"|"pointer_click"|"pointer_drag"|"shortcut"|"open_installed"|"open_app"|"open_url"|"open_folder"|"click"|"search"|"list_apps"|"list_files"|"new_document"|"calculate"|
         "inspect_ui"|"key"|"type_text"|"wait"|"scroll"|"done"|"draw"|"toggle"|"increment"|
         "ui_tab"|"ui_chats"|"ui_map"|"ui_search"|"ui_matches"|"ui_select"|"ui_verify"|"ui_focus"|"ui_press"|
@@ -51,6 +54,23 @@ fn diagnostic_model(v:str) -> str {
 }
 fn diagnostic_reason(detail:str) -> str {
     let t=std.text.ascii_lower_str(detail)
+    // Fixed prefixes take priority over any model explanation after the separator.
+    if t.starts_with("no grounded action") || t.starts_with("use a unique named control") {return "ungrounded"}
+    if t.starts_with("window pixels changed") || t.starts_with("position did not match") {return "visual_mismatch"}
+    if t.starts_with("window capture unavailable") {return "capture_unavailable"}
+    if t.starts_with("condition timed out") {return "condition_timeout"}
+    if t.starts_with("name one control and its expected state") {return "invalid_condition"}
+    if t.contains("foreground changed") || t.contains("foreground or target changed") || t.contains("focus changed") ||
+       t.contains("focus or target changed") || t.contains("lost isolation") {return "focus_changed"}
+    if t.starts_with("need one empty search") {return "search_occupied"}
+    if t.contains("incomplete control tree") || t.contains("no usable window observation") {return "incomplete_tree"}
+    if t.contains("control changed") || t.contains("view no longer active") || t.contains("selection changed") {return "stale_control"}
+    if t.contains("repeated navigation control") || t.starts_with("navigation ") || t.starts_with("no accessible navigation") {return "navigation"}
+    if t.starts_with("return a single action") || t.starts_with("missing active turn") {return "invalid_response"}
+    if t.starts_with("open the target app first") || t.starts_with("need an accessible running app") {return "no_target"}
+    if t.starts_with("blocked · cannot start the application") {return "launch_failed"}
+    if t.contains("app identity changed") {return "target_changed"}
+    if t.contains("number is not displayed") || t.contains("no numbered controls") {return "marker_unavailable"}
     if t.contains("chat list") {return "chat_list_unavailable"}
     if t.contains("window changed") {return "window_changed"}
     if t.contains("no longer running") {return "target_closed"}
@@ -106,6 +126,8 @@ fn diagnostic_reason(detail:str) -> str {
 }
 fn diagnostic_event(name:str) -> str {
     match name {
+        "Background launch"|"Background action"|"Observation"|"View changed"|"Wait"|"Window vision"|
+        "Exact control"|"Model response"|"Annotations"|"Windows"|"Tabs"=>name.clone(),
         "Audio recording"|"Speech final"|"Speech ignored"|"Watch started"|"Watch changed"|"Watch stopped"|"Watch waiting"|"Watch ready"|"Recovery"|"Voice"|"Typed"|"Request"|"Proposed app"|"Proposed URL"|"Launch mismatch"|"Needs approval"|
         "Unclear confirmation"|"Approved"|"Voice approval"|"Verified"|"macOS receipt"|"Listening"|"Mic off"|"Voice paused"|
         "Paused"|"Resumed"|"Cancelled"|"Stopped"|"Rejected"|"Partial"|"Complete"|"Ready"|"Provider"|
@@ -122,6 +144,69 @@ fn diagnostic_event(name:str) -> str {
     }
 }
 
+// Shared by local support and the review queue. Only fixed tokens are
+// returned. In particular, model proposals and AX labels remain private.
+fn background_code(e:Entry,previous:str)->str {
+    match e.event {
+        "Background launch"=>"bg_launch",
+        "Observation"=>"bg_scan",
+        "Window vision"=>"bg_vision",
+        "Wait"=>"bg_wait",
+        "View changed"=>"bg_navigate",
+        "Annotations"=>"bg_markers",
+        "Windows"=>"bg_windows",
+        "Tabs"=>"bg_tabs",
+        "Model response"=>"planner",
+        "Exact control"|"Background action"=>{
+            let end=e.detail.find(" · ") ?? return "bg_act"
+            match e.detail[0..end] {
+                "select"=>"bg_select","toggle"=>"bg_toggle","press"=>"bg_press","fill"=>"bg_fill",
+                "increment"|"decrement"=>"bg_adjust",
+                "scroll_left"|"scroll_right"|"scroll_up"|"scroll_down"=>"bg_scroll",
+                _=>"bg_act"
+            }
+        },
+        "Complete"=>{
+            if e.planned_by!="Local" {return ""}
+            match e.detail {"Windows"=>"bg_windows","Tabs"=>"bg_tabs",_=>""}
+        },
+        "Stopped"|"Recovery"=>{
+            if e.event=="Recovery" && e.stage!=2 {return ""}
+            match diagnostic_reason(e.detail) {
+                "condition_timeout"|"invalid_condition"=>"bg_wait",
+                "stale_control"|"incomplete_tree"|"search_occupied"=>"bg_scan",
+                "capture_unavailable"=>"bg_vision",
+                "visual_mismatch"=>"bg_ground",
+                "navigation"=>"bg_navigate",
+                "ungrounded"=>"bg_task",
+                "marker_unavailable"=>"bg_markers",
+                "focus_changed"=>if previous.starts_with("bg_") {previous.clone()} else {"bg_task"},
+                _=>if e.detail.starts_with("Background task timed out") || e.detail=="Task step limit reached" {"bg_task"}
+                    else if e.detail=="Open the target app first" || e.detail=="Need an accessible running app and task" {"bg_task"}
+                    else {""}
+            }
+        },
+        _=>""
+    }
+}
+fn background_decision(event:str)->bool {
+    event=="Background launch" || event=="Annotations" || event=="Windows" || event=="Tabs"
+}
+fn background_failure(e:Entry)->bool {
+    background_decision(e.event) && (e.detail.starts_with("Blocked") || e.detail.starts_with("Unconfirmed"))
+}
+// Actions can be verified on a later sample or fail after bounded recovery.
+// Distinguish their first receipt without counting a terminal failure twice.
+fn background_receipt(e:Entry)->str {
+    if e.event!="Background action" {return ""}
+    let fields=e.detail.split(" · ")
+    if fields.len()<3 {return "invalid_response"}
+    if fields[2]=="Unconfirmed" {return "verification_failed"}
+    if fields[2]=="Blocked" {return "blocked"}
+    if fields[2]=="OK" {return ""}
+    "invalid_response"
+}
+
 fn diagnostic_row(mut d:Diagnostics,e:Entry) -> DiagnosticLine {
     let event=diagnostic_event(e.event)
     let phase="activity"
@@ -130,7 +215,28 @@ fn diagnostic_row(mut d:Diagnostics,e:Entry) -> DiagnosticLine {
     let model=diagnostic_model(e.model)
     let provider="custom"
     for name in PROVIDERS { if name==e.provider { provider=name.clone() } }
-    if event=="Voice" && (e.detail.starts_with("Opening RealTalk · ") || e.detail.starts_with("Opening OpenAI · ")) {
+    let bg=background_code(e,d.tool)
+    if bg.starts_with("bg_") {
+        d.route="background"
+        d.requested=""
+        d.proposed=""
+        d.tool=bg.clone()
+    }
+    if event=="Model response" {
+        d.tool="planner"
+        phase="planning"
+    } else if background_decision(event) {
+        phase="executed"
+        if background_failure(e) {phase="blocked";err=diagnostic_reason(e.detail)}
+    } else if event=="Observation" || event=="Window vision" {phase="observed"}
+    else if event=="Wait" {phase="waiting"}
+    else if event=="Exact control" {phase="proposed"}
+    else if event=="View changed" {phase="verified"}
+    else if event=="Background action" {
+        err=background_receipt(e)
+        phase=if err=="blocked" {"blocked"} else if err.is_empty() {"executed"} else {"attempt"}
+    } else if event=="Recovery" && e.stage==2 {phase="retry";err=diagnostic_reason(e.detail)}
+    else if event=="Voice" && (e.detail.starts_with("Opening RealTalk · ") || e.detail.starts_with("Opening OpenAI · ")) {
         phase="connecting"
         d.source="Voice"
         d.route=""
@@ -225,7 +331,7 @@ fn diagnostic_row(mut d:Diagnostics,e:Entry) -> DiagnosticLine {
         err=diagnostic_reason(e.detail)
     } else if event=="Complete" || event=="Finished" || event=="Ready" { phase="complete" }
     else if event=="Provider" || event=="Plan" || event=="Connecting" || event=="Warm session" || event=="Observation shared" { phase="planning" }
-    if event.starts_with("Watch ") || event=="Steered" || (event=="Recovery" && e.stage==4) || e.planned_by=="Local" && (event=="Stopped" || event=="Plan" || event=="Dispatch" || event=="Complete" || event=="Validated" || event=="Proposed app" || event=="Proposed URL" || event=="macOS receipt" || d.route=="contact") {
+    if bg.starts_with("bg_") || (d.route=="background" && (event=="Verified" || event=="Complete")) || event.starts_with("Watch ") || event=="Steered" || (event=="Recovery" && e.stage==4) || e.planned_by=="Local" && (event=="Stopped" || event=="Plan" || event=="Dispatch" || event=="Complete" || event=="Validated" || event=="Proposed app" || event=="Proposed URL" || event=="macOS receipt" || d.route=="contact") {
         provider="Local"
         model="Rules"
     }
@@ -424,4 +530,37 @@ test "local recovery is distinct from provider retries in private diagnostics" {
     assert diagnostic_row(mut d,e).provider=="OpenAI"
     e.event="Steered"
     assert diagnostic_row(mut d,e).provider=="Local"
+}
+
+test "background support lines separate local controls from model plans without exporting handles or labels" {
+    let d=Diagnostics{requested:"WhatsApp",proposed:"Safari"}
+    let e=Entry{id:1,run:1,generation:1,stage:4,time_us:0,cost_us:9,event:"Observation",detail:"52 nodes · PRIVATE",
+        provider:"OpenAI",model:REALTIME,target:"Mac",world:World{},planned_by:REALTIME}
+    let obs=diagnostic_row(mut d,e)
+    assert obs.intent=="background" && obs.provider=="Local" && obs.tool=="bg_scan" && obs.requested=="" && obs.proposed==""
+    assert !std.json.encode(obs).contains("PRIVATE")
+    e.event="Model response"
+    e.detail="{\"steps\":[{\"tool\":\"toggle\",\"arg\":\"PRIVATE timeout\"}]}"
+    let plan=diagnostic_row(mut d,e)
+    assert plan.model==REALTIME && plan.phase=="planning" && plan.error=="" && !std.json.encode(plan).contains("PRIVATE")
+    e.event="Background action"
+    e.detail="select · c123 · Unconfirmed · PRIVATE"
+    let act=diagnostic_row(mut d,e)
+    assert act.provider=="Local" && act.tool=="bg_select" && act.phase=="attempt" && act.error=="verification_failed"
+    assert !std.json.encode(act).contains("c123") && !std.json.encode(act).contains("PRIVATE")
+    e.event="Verified"
+    e.detail="Observed PRIVATE"
+    assert diagnostic_row(mut d,e).tool=="bg_select"
+    e.event="Background launch"
+    e.detail="Blocked · Foreground changed"
+    let launch=diagnostic_row(mut d,e)
+    assert launch.tool=="bg_launch" && launch.error=="focus_changed" && launch.phase=="blocked"
+    e.event="Background action"
+    e.detail="PRIVATE · secret · OK"
+    assert diagnostic_row(mut d,e).tool=="bg_act"
+    e.event="Recovery"
+    e.stage=2
+    e.detail="Window pixels changed · observe again"
+    let retry=diagnostic_row(mut d,e)
+    assert retry.tool=="bg_ground" && retry.error=="visual_mismatch" && retry.phase=="retry"
 }

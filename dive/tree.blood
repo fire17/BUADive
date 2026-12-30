@@ -1,0 +1,520 @@
+namespace dive
+
+// Native background controls. The AX element is retained only inside one
+// scan/dispatch. Neither a model nor a stored snapshot supplies an object
+// pointer, an action string for the OS, or an arbitrary AX attribute.
+@derive(Eq,std.Json)
+struct TreeNode {
+    enabled:bool=false,id:str="",parent:str="",role:str="",label:str="",state:str="",verbs:str=""
+    x:i64=0,y:i64=0,w:i64=0,h:i64=0
+}
+@derive(Eq,std.Json)
+struct TreeView {
+    pid:i32=0,window:str="",front:i32=0,nodes:Vec<TreeNode>=[],partial:bool=false,error:str=""
+}
+struct TreeScan {
+    view:TreeView,keys:Obj,win:Obj,until:u64,seen:u64=0
+    want:str="",item:Option<Obj> = .None
+}
+fn tree_front()->i32 needs {Desk,Mac} {
+    let .Some(app)=Desk.treeFront(workspace()) else {return 0}
+    Desk.pid(app)
+}
+fn tree_pid(item:Obj)->i32 needs {Desk} {
+    let pid=0i32
+    if Desk.treeOwner(item,mut pid)==0 {pid} else {0}
+}
+
+// Only traverse structural controls. Never descend into list content,
+// document views, secure inputs, web pages, menu items or message rows.
+fn tree_container(role:str)->bool {
+    match role {
+        "AXWindow"|"AXToolbar"|"AXGroup"|"AXSplitGroup"|"AXTabGroup"|"AXRadioGroup"|
+        "AXScrollArea"|"AXLayoutArea"|"AXNavigationBar"|"AXSegmentedControl"=>true,
+        _=>false
+    }
+}
+fn tree_control(role:str)->bool {
+    match role {
+        "AXButton"|"AXRadioButton"|"AXCheckBox"|"AXSlider"|"AXScrollBar"|"AXSwitch"|"AXDisclosureTriangle"|
+        "AXMenuButton"|"AXPopUpButton"|"AXIncrementor"|"AXTextField"|"AXTextArea"|
+        "AXSearchField"|"AXComboBox"|"AXTab"=>true,
+        _=>false
+    }
+}
+fn tree_sensitive(value:str)->bool {
+    let low=std.text.ascii_lower_str(value)
+    for word in ["://","www.","data:","mailto:","file:","password","passcode","credential","secret","one-time","verification code","סיסמה","סיסמא","קוד אימות"] {
+        if low.contains(word) {return true}
+    }
+    false
+}
+fn tree_role(role:str,sub:str)->str {
+    if role=="AXTextField" && sub=="AXSearchField" {return "AXSearchField"}
+    if (role=="AXButton" || role=="AXRadioButton") && sub=="AXTabButton" {return "AXTab"}
+    if (role=="AXButton" || role=="AXCheckBox") && (sub=="AXSwitch" || sub=="AXToggle") {return "AXSwitch"}
+    role.clone()
+}
+fn tree_search_empty(item:Obj)->bool needs {Desk,Mac,UI} {
+    if attr(item,"AXNumberOfCharacters") is .Some(count) {
+        defer Desk.release(count)
+        if Desk.typeOf(count)!=Desk.numberId() || Desk.integer(count)!=0 {return false}
+    }
+    ax_value(item)==.Some("")
+}
+fn tree_available(role:str,label:str,state:str)->str {
+    if state=="disabled" {return ""}
+    if role=="AXSearchField" && state=="empty" {return "fill"}
+    if role=="AXScrollBar" {
+        let v=std.num.parse_f64(state) ?? return ""
+        if !(v>=0.0 && v<=1.0) {return ""}
+        if label=="Vertical scroll" {return if v==0.0 {"scroll_down"} else if v==1.0 {"scroll_up"} else {"scroll_up scroll_down"}}
+        if label=="Horizontal scroll" {return if v==0.0 {"scroll_right"} else if v==1.0 {"scroll_left"} else {"scroll_left scroll_right"}}
+        return ""
+    }
+    if role=="AXSlider" && !state.is_empty() {return "increment decrement"}
+    if !ax_plain(label,96) || ax_protected(label,"") || tree_sensitive(label) {return ""}
+    let low=std.text.ascii_lower_str(label)
+    for part in ["submit","delete","erase","buy","order","remove","reset","pay","publish","share","approve","allow",
+                 "sign","install","restart","shut down","quit","close","save","confirm","accept","unlock","grant","authorize",
+                 "discard","empty trash","purchase","post","upload","download","מחק","מחיקה","אשר","פרסם","שתף","שלם","רכוש","שמור","סגור"] {
+        if low.contains(part) {return ""}
+    }
+    if low=="ok" || low=="yes" || low=="continue" || low=="done" || low=="כן" || low=="המשך" {return ""}
+    if role=="AXButton" {return if state=="on" {""} else {"press"}}
+    if state!="on" && state!="off" {return ""}
+    if role=="AXRadioButton" || role=="AXTab" {return if state=="off" {"select"} else {""}}
+    if role=="AXCheckBox" || role=="AXSwitch" || role=="AXDisclosureTriangle" {return "toggle"}
+    ""
+}
+fn tree_has(node:TreeNode,verb:str)->bool {
+    if verb.is_empty() {return false}
+    for candidate in node.verbs.split(" ") {if candidate==verb {return true}}
+    false
+}
+fn tree_state(item:Obj,role:str,enabled:bool,selected:bool)->str needs {Desk,Mac} {
+    if !enabled {return "disabled"}
+    if selected && (role=="AXTab" || role=="AXRadioButton") {return "on"}
+    if role!="AXSlider" && role!="AXScrollBar" && role!="AXCheckBox" && role!="AXRadioButton" && role!="AXTab" && role!="AXSwitch" && role!="AXDisclosureTriangle" {return ""}
+    let .Some(value)=attr(item,if role=="AXDisclosureTriangle" {"AXExpanded"} else {"AXValue"}) else {return ""}
+    defer Desk.release(value)
+    if Desk.typeOf(value)==Desk.boolId() {return if Desk.boolean(value) {"on"} else {"off"}}
+    if Desk.typeOf(value)!=Desk.numberId() {return ""}
+    let v=Desk.treeNumber(value)
+    if (role=="AXSlider" || role=="AXScrollBar") && v>= -1000000000.0 && v<=1000000000.0 {return "$v"}
+    if v==0.0 {return "off"}
+    if v==1.0 {return "on"}
+    ""
+}
+fn tree_name(item:Obj,role:str)->str needs {Desk,Mac} {
+    if role=="AXScrollBar" {
+        let axis=ax_text(item,"AXOrientation")
+        return if axis=="AXVerticalOrientation" {"Vertical scroll"} else if axis=="AXHorizontalOrientation" {"Horizontal scroll"} else {""}
+    }
+    if role=="AXRadioButton" || role=="AXTab" || role=="AXSlider" {return tab_label(item)}
+    let text=ax_accessible(item,true)
+    if role=="AXSearchField" && text.is_empty() {return "Search"}
+    text.clone()
+}
+fn tree_position(info:Obj,index:u64,kind:u32)->Point needs {Desk} {
+    let raw=Desk.at(info,index)
+    let p=Point{x:0.0,y:0.0}
+    if Desk.typeOf(raw)==Desk.axValueId() && Desk.axPoint(raw,kind,mut p) &&
+       p.x>= -65536.0 && p.x<=65536.0 && p.y>= -65536.0 && p.y<=65536.0 {return p}
+    Point{x:0.0,y:0.0}
+}
+// A toolbar can expose selection on its child, on the toolbar's list
+// of selected children, or just in its window title. Compare locally,
+// keeping the window title out of every TreeNode and model request.
+fn tree_title_matches(title:str,label:str)->bool {
+    let key=std.text.ascii_lower_str(label.trim())
+    let text=std.text.ascii_lower_str(title.trim())
+    if key.is_empty() {return false}
+    if text==key {return true}
+    for sep in [" — "," – "," - ",": "] {
+        if text.starts_with("$key$sep") || text.ends_with("$sep$key") {return true}
+    }
+    false
+}
+fn tree_member(items:Obj,item:Obj)->bool needs {Desk} {
+    if Desk.typeOf(items)!=Desk.arrayId() {return false}
+    for i in 0..Desk.count(items) {
+        if Desk.equal(Desk.at(items,i),item) {return true}
+    }
+    false
+}
+// Stable native identity and child path within this window. A reparented
+// control must be observed anew even when it has the same title.
+fn tree_walk(mut scan:TreeScan,item:Obj,parent:str,path:u64,depth:u64,toolbar:bool,selection:Option<Obj>) needs {Desk,Mac,UI,std.sys.Clock} {
+    if scan.view.partial || !scan.view.error.is_empty() {return}
+    if now()>=scan.until || depth>20 || scan.seen>=440 || scan.view.nodes.len()>=170 {
+        scan.view.partial=true
+        return
+    }
+    scan.seen+=1
+    let raw=0u64
+    if Desk.batch(item,scan.keys,0,mut raw)!=0 || raw==0 {scan.view.partial=true;return}
+    let info=Obj{raw}
+    defer Desk.release(info)
+    if Desk.count(info)!=9 {scan.view.partial=true;return}
+    let sub=ax_meta(info,1)
+    let role=tree_role(ax_meta(info,0),sub)
+    if ax_flag(info,2,false) || !ax_flag(info,3,true) {return}
+    if role=="AXSheet" || role=="AXDialog" || sub=="AXDialog" || sub=="AXSystemDialog" {
+        scan.view.error="Dialog present"
+        return
+    }
+    if !tree_container(role) && !tree_control(role) {return}
+    let ident=ax_meta(info,8)
+    if sub=="AXSecureTextField" || ax_hidden(ident) || tree_sensitive(ident) || tree_sensitive(sub) ||
+       sub=="AXCloseButton" || sub=="AXMinimizeButton" || sub=="AXZoomButton" || sub=="AXFullScreenButton" {return}
+    if tree_pid(item)!=scan.view.pid {return}
+    let pos=tree_position(info,6,1)
+    let size=tree_position(info,7,2)
+    let n=TreeNode{id:"e${Desk.treeToken(item)}-${path}",parent:parent.clone(),role:role.clone(),
+                   x:pos.x.to_i64(),y:pos.y.to_i64(),w:size.x.to_i64(),h:size.y.to_i64()}
+    if tree_control(role) {
+        let label=tree_name(item,role)
+        if tree_sensitive(label) {return}
+        if ax_plain(label,96) {n.label=label.clone()}
+        n.enabled=ax_flag(info,4,false)
+        n.state=tree_state(item,role,ax_flag(info,4,true),ax_flag(info,5,false))
+        if toolbar && role=="AXButton" && n.state!="disabled" && !n.label.is_empty() {
+            let explicit=Desk.typeOf(Desk.at(info,5))==Desk.boolId()
+            let chosen=ax_flag(info,5,false)
+            if selection is .Some(items) && Desk.typeOf(items)==Desk.arrayId() && Desk.count(items)>0 {
+                explicit=true
+                if tree_member(items,item) {chosen=true}
+            }
+            if explicit {n.role="AXTab";n.state="off"}
+            if chosen || tree_title_matches(ax_text(scan.win,"AXTitle"),n.label) {n.state="on"}
+        }
+        if role=="AXSearchField" && n.state!="disabled" && tree_search_empty(item) {
+            n.state="empty"
+        }
+        if n.w>0 && n.h>0 && !ax_protected("",ident) {
+            n.verbs=tree_available(n.role,n.label,n.state)
+        }
+        if scan.want==n.id {
+            if scan.item is .Some {scan.view.error="Ambiguous control";return}
+            scan.item=.Some(UI.hold(item))
+        }
+    }
+    let id=n.id.clone()
+    scan.view.nodes.push(move n)
+    if !tree_container(role) {return}
+    let .Some(kids)=ax_children(item) else {return}
+    defer Desk.release(kids)
+    if Desk.typeOf(kids)!=Desk.arrayId() {return}
+    let localSelection:Option<Obj> = if role=="AXToolbar" {attr(item,"AXSelectedChildren")} else {.None}
+    defer {if localSelection is .Some(children) {Desk.release(children)}}
+    let activeSelection=if role=="AXToolbar" {localSelection} else {selection}
+    for i in 0..Desk.count(kids) {
+        if scan.view.partial || !scan.view.error.is_empty() {break}
+        tree_walk(mut scan,Desk.at(kids,i),id,(path*509+i+1)%4294967291,depth+1,toolbar || role=="AXToolbar",activeSelection)
+    }
+}
+
+fn tree_window(root:Obj)->Option<Obj> needs {Desk,Mac} {
+    if attr(root,"AXFocusedWindow") is .Some(win) {return .Some(win)}
+    if attr(root,"AXMainWindow") is .Some(win) {return .Some(win)}
+    let .Some(windows)=attr(root,"AXWindows") else {return .None}
+    defer Desk.release(windows)
+    if Desk.typeOf(windows)!=Desk.arrayId() || Desk.count(windows)!=1 {return .None}
+    .Some(Desk.treeHold(Desk.at(windows,0)))
+}
+fn tree_window_id(win:Obj)->str needs {Desk} {
+    let id=0u32
+    if Desk.surface(win,mut id)!=0 || id==0 {return ""}
+    "w$id"
+}
+fn tree_scan(dest:MacState,want:str,mut hit:Option<Obj>)->TreeView needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    if !Desk.trusted() {return TreeView{error:"Accessibility unavailable"}}
+    let .Some(app)=running(dest.name) else {return TreeView{error:"App unavailable"}}
+    if dest.pid<=0 || Desk.pid(app)!=dest.pid || Desk.terminatedApp(app) {return TreeView{error:"Target changed"}}
+    let front=tree_front()
+    if front<=0 {return TreeView{error:"Foreground unavailable"}}
+    let root=Desk.application(dest.pid)
+    defer Desk.release(root)
+    let _=Desk.limit(root,0.05)
+    let .Some(win)=tree_window(root) else {return TreeView{error:"No window"}}
+    defer Desk.release(win)
+    if tree_pid(win)!=dest.pid || !editor_window(win,true) {return TreeView{error:"Not a standard window"}}
+    let keys=Mac.auto(UI.create(IO.array()))
+    for key in ["AXRole","AXSubrole","AXHidden","AXVisible","AXEnabled","AXSelected","AXPosition","AXSize","AXIdentifier"] {
+        IO.append(keys,ns(key))
+    }
+    let window=tree_window_id(win)
+    if window.is_empty() {return TreeView{error:"No stable window ID"}}
+    let v=TreeView{pid:dest.pid,window:window.clone(),front}
+    let scan=TreeScan{view:v,keys,win,until:now()+550000,want:want.clone()}
+    tree_walk(mut scan,win,"",1,0,false,.None)
+    let .Some(still)=tree_window(root) else {if scan.item is .Some(target) {Desk.release(target)};return TreeView{error:"Window lost"}}
+    defer Desk.release(still)
+    if !Desk.equal(win,still) || tree_front()!=front || Desk.terminatedApp(app) {scan.view.error="Focus or window changed"}
+    hit=scan.item
+    scan.view.clone()
+}
+fn tree_snapshot(dest:MacState)->TreeView needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    let none:Option<Obj> = .None
+    tree_scan(dest,"",mut none)
+}
+
+fn tree_usable(v:TreeView)->bool {
+    !v.partial && v.error.is_empty() && v.pid>0 && v.front>0 && !v.window.is_empty() && v.nodes.len()>0
+}
+fn tree_pair(a:TreeView,b:TreeView)->bool {
+    tree_usable(a) && tree_usable(b) && a.pid==b.pid && a.window==b.window && a.front==b.front
+}
+fn tree_by_id(v:TreeView,id:str)->Option<TreeNode> {
+    let result:Option<TreeNode> = .None
+    if id.is_empty() {return .None}
+    for n in v.nodes {
+        if n.id==id {
+            if result is .Some {return .None}
+            result=.Some(n.clone())
+        }
+    }
+    result
+}
+// An AX success code acknowledges dispatch only. A change elsewhere, such
+// as a clock ticking, cannot be used to confirm this control's action.
+fn tree_verified(before:TreeView,after:TreeView,verb:str,id:str)->bool {
+    if !tree_pair(before,after) {return false}
+    let .Some(a)=tree_by_id(before,id) else {return false}
+    if !tree_has(a,verb) {return false}
+    let .Some(b)=tree_by_id(after,id) else {return false}
+    if a.role!=b.role || a.parent!=b.parent {return false}
+    if verb=="press" {
+        return a.role=="AXButton" && ((a.label==b.label && a.state!="on" && b.state=="on") || (a.label!=b.label && !b.label.is_empty()) || (a.state!="disabled" && b.state=="disabled"))
+    }
+    if a.label!=b.label {return false}
+    if verb=="select" {return a.state=="off" && b.state=="on"}
+    if verb=="toggle" {return (a.state=="on" && b.state=="off") || (a.state=="off" && b.state=="on")}
+    if verb=="increment" || verb=="decrement" || verb.starts_with("scroll_") {
+        let old=std.num.parse_f64(a.state) ?? return false
+        let next=std.num.parse_f64(b.state) ?? return false
+        return if verb=="increment" || verb=="scroll_down" || verb=="scroll_right" {next>old} else {next<old}
+    }
+    false
+}
+fn tree_dispatch(dest:MacState,before:TreeView,verb:str,id:str,text:str)->str needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    if !tree_usable(before) || before.pid!=dest.pid || tree_front()!=before.front {return "Blocked · Focus or target changed"}
+    let .Some(node)=tree_by_id(before,id) else {return "Blocked · Missing or ambiguous control"}
+    if !tree_has(node,verb) {return "Blocked · Action unavailable"}
+    let operation=match verb {
+        "toggle"|"select"|"press"=>"AXPress",
+        "fill"=>"",
+        "increment"|"scroll_right"|"scroll_down"=>"AXIncrement",
+        "decrement"|"scroll_left"|"scroll_up"=>"AXDecrement",
+        _=>return "Blocked · Unknown control action"
+    }
+    let hit:Option<Obj> = .None
+    let snap=tree_scan(dest,id,mut hit)
+    let .Some(item)=hit else {return "Blocked · Control no longer visible"}
+    defer Desk.release(item)
+    if !tree_pair(before,snap) || tree_by_id(snap,id)!=.Some(node.clone()) {return "Blocked · Control changed"}
+    // Final check against the actual retained control, not its old index.
+    let root=Desk.application(dest.pid)
+    defer Desk.release(root)
+    let _=Desk.limit(root,0.05)
+    let .Some(win)=tree_window(root) else {return "Blocked · Window lost"}
+    defer Desk.release(win)
+    let liveRole=tree_role(ax_text(item,"AXRole"),ax_text(item,"AXSubrole"))
+    if tree_window_id(win)!=snap.window || tree_pid(item)!=dest.pid || !ax_same(item,"AXWindow",win) ||
+       !editor_window(win,true) || (liveRole!=node.role && !(liveRole=="AXButton" && node.role=="AXTab")) ||
+       (!node.label.is_empty() && tree_name(item,node.role)!=node.label) || tree_front()!=before.front {
+        return "Blocked · Control or focus changed"
+    }
+    if verb=="fill" {
+        let settable=0u8
+        if node.role!="AXSearchField" || node.state!="empty" || !ax_plain(text,512) || text.trim().is_empty() ||
+           Desk.treeSettable(item,ns("AXValue"),mut settable)!=0 || settable==0 || !tree_search_empty(item) ||
+           !ax_same(item,"AXWindow",win) || tree_front()!=before.front {return "Blocked · Need an empty writable search field"}
+        // Exactly one local value write. Never use the clipboard, focus,
+        // key events or Return, including if a control ignores AXValue.
+        let code=Desk.set(item,ns("AXValue"),ns(text))
+        if code!=0 {return "Unconfirmed · Search write returned $code"}
+        for i in 0..5u64 {
+            if i>0 {std.sys.Clock.sleep(std.time.millis(15*i.to_i64()))}
+            if tree_front()!=before.front {return "Unconfirmed · Focus changed after search"}
+            let .Some(current)=tree_window(root) else {return "Unconfirmed · Window lost"}
+            defer Desk.release(current)
+            if !Desk.equal(win,current) || !ax_same(item,"AXWindow",current) || tree_pid(item)!=dest.pid {return "Unconfirmed · Search target changed"}
+            if ax_value(item)==.Some(text.clone()) && tree_front()==before.front {return "OK · Verified search field"}
+        }
+        return "Unconfirmed · Search field did not confirm text"
+    }
+    let writable=0u8
+    let status=0i32
+    if verb.starts_with("scroll_") && Desk.treeSettable(item,ns("AXValue"),mut writable)==0 && writable!=0 {
+        // Prefer a bounded AX scrollbar write to a synthetic wheel event.
+        // A non-settable scrollbar gets one increment/decrement instead.
+        let old=std.num.parse_f64(node.state) ?? return "Blocked · Unknown scrollbar position"
+        let next=if operation=="AXIncrement" {old+0.15} else {old-0.15}
+        let pos=if next<0.0 {0.0} else if next>1.0 {1.0} else {next}
+        if tree_state(item,node.role,true,false)!=node.state || tree_front()!=before.front {return "Blocked · Scroll target changed"}
+        status=Desk.set(item,ns("AXValue"),Desk.treeDouble(Desk.numbers(),pos))
+    } else {
+        status=Desk.press(item,ns(operation))
+    }
+    if tree_front()!=before.front {return "Unconfirmed · Focus changed after dispatch"}
+    if status!=0 {return "Unconfirmed · Native action returned $status"}
+    // One action, bounded observations. The caller may observe again,
+    // but must not replay this action on any Unconfirmed result.
+    for i in 0..3u64 {
+        std.sys.Clock.sleep(std.time.millis(20+35*i.to_i64()))
+        if tree_front()!=before.front {return "Unconfirmed · Focus changed after dispatch"}
+        let none:Option<Obj> = .None
+        let after=tree_scan(dest,"",mut none)
+        if tree_verified(snap,after,verb,id) {return "OK · Verified $verb"}
+        if !tree_pair(snap,after) {break}
+    }
+    "Unconfirmed · No verified control transition"
+}
+fn tree_act(dest:MacState,before:TreeView,verb:str,id:str)->str needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    if verb=="fill" {return "Blocked · Search requires text"}
+    tree_dispatch(dest,before,verb,id,"")
+}
+fn tree_fill(dest:MacState,before:TreeView,id:str,text:str)->str needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    tree_dispatch(dest,before,"fill",id,text)
+}
+
+test "background traversal only exposes named ordinary controls and numeric sliders" {
+    for role in ["AXRow","AXWebArea","AXTable","AXCell","AXList","AXStaticText","AXLink","AXSheet","AXSecureTextField"] {
+        assert !tree_container(role) && !tree_control(role)
+    }
+    assert tree_available("AXCheckBox","Show seconds","off")=="toggle"
+    assert tree_available("AXRadioButton","Outline","off")=="select"
+    assert tree_available("AXRadioButton","Outline","on")==""
+    assert tree_available("AXButton","Next","")=="press"
+    for label in ["Send","Delete","Export password","Confirm","שלח","Reset settings","https://example.invalid",""] {
+        assert tree_available("AXButton",label,"").is_empty()
+    }
+    assert tree_available("AXSlider","","disabled")==""
+    assert tree_role("AXTextField","AXSearchField")=="AXSearchField"
+    assert tree_role("AXTextField","AXSecureTextField")!="AXSearchField"
+    assert tree_available("AXSearchField","Search","empty")=="fill"
+    assert tree_available("AXSearchField","Search","")==""
+    assert tree_available("AXTextField","Search","empty")==""
+}
+test "only the intended control and direction under the original focus verify" {
+    let a=TreeView{pid:81,front:44,window:"w1",nodes:[TreeNode{id:"a",role:"AXSlider",state:"0.5",verbs:"increment decrement"}]}
+    let b=a.clone()
+    b.nodes[0].state="0.625"
+    assert tree_verified(a,b,"increment","a")
+    assert !tree_verified(a,b,"decrement","a")
+    assert !tree_verified(a,a,"increment","a")
+    b.front=81
+    assert !tree_verified(a,b,"increment","a")
+    b.front=44
+    b.window="w2"
+    assert !tree_verified(a,b,"increment","a")
+    b.window="w1"
+    b.nodes.push(a.nodes[0].clone())
+    assert !tree_verified(a,b,"increment","a")
+    let c=TreeView{pid:82,front:44,window:"w3",nodes:[TreeNode{id:"x",role:"AXCheckBox",label:"Grid",state:"off",verbs:"toggle"}]}
+    let d=c.clone()
+    d.nodes[0].state="on"
+    assert tree_verified(c,d,"toggle","x")
+    d.partial=true
+    assert !tree_verified(c,d,"toggle","x")
+}
+
+// Query the same immutable sample used by the planner. Only structural
+// ancestry counts here. Neighbouring siblings can overlap on screen.
+fn tree_below(view:TreeView,n:TreeNode,root:str)->bool {
+    if root.is_empty() {return true}
+    if n.id==root {return false}
+    let parent=n.parent.clone()
+    for depth in 0..21u64 {
+        if parent.is_empty() {return false}
+        if parent==root {return true}
+        let .Some(p)=tree_by_id(view,parent) else {return false}
+        parent=p.parent.clone()
+    }
+    false
+}
+fn tree_query(view:TreeView,root:str,role:str,hint:str,limit:u64)->Vec<TreeNode> {
+    let out:Vec<TreeNode>=[]
+    if !tree_usable(view) || (!root.is_empty() && tree_by_id(view,root) is .None) {return out}
+    let wanted=std.text.ascii_lower_str(hint)
+    for n in view.nodes {
+        if out.len()>=limit {break}
+        if !role.is_empty() && role!=n.role {continue}
+        if !wanted.is_empty() && !std.text.ascii_lower_str(n.label).contains(wanted) {continue}
+        if tree_below(view,n,root) {out.push(n.clone())}
+    }
+    out
+}
+// Coordinates are AX screen points, not backing pixels. Resolve overlaps
+// by preferring actionable nodes and then the smallest intersecting area.
+fn tree_region(view:TreeView,bounds:Rect,limit:u64)->Vec<TreeNode> {
+    let out:Vec<TreeNode>=[]
+    if !tree_usable(view) || limit==0 || !(bounds.w>0.0 && bounds.h>0.0) {return out}
+    let hits:Vec<TreeNode>=[]
+    for n in view.nodes {
+        if n.w<=0 || n.h<=0 || n.w>65536 || n.h>65536 {continue}
+        let x=n.x.to_f64()
+        let y=n.y.to_f64()
+        if x<bounds.x+bounds.w && y<bounds.y+bounds.h && x+n.w.to_f64()>bounds.x && y+n.h.to_f64()>bounds.y {
+            hits.push(n.clone())
+        }
+    }
+    while hits.len()>0 && out.len()<limit {
+        let best=0u64
+        for i in 1..hits.len() {
+            let a=hits[i]
+            let b=hits[best]
+            if (!a.verbs.is_empty() && b.verbs.is_empty()) ||
+               (a.verbs.is_empty()==b.verbs.is_empty() && a.w*a.h<b.w*b.h) {best=i}
+        }
+        let chosen=hits.remove(best) ?? break
+        out.push(move chosen)
+    }
+    out
+}
+test "AX region prioritizes controls and subtree excludes overlapping siblings" {
+    let v=TreeView{pid:81,front:44,window:"w9",nodes:[
+        TreeNode{id:"root",role:"AXWindow",w:400,h:300},
+        TreeNode{id:"g",parent:"root",role:"AXGroup",w:200,h:100},
+        TreeNode{id:"a",parent:"g",role:"AXButton",label:"Next",verbs:"press",x:20,y:15,w:30,h:20},
+        TreeNode{id:"b",parent:"root",role:"AXButton",label:"Next",verbs:"press",x:20,y:15,w:50,h:30}
+    ]}
+    assert tree_query(v,"g","AXButton","nEx",2).len()==1
+    assert tree_query(v,"root","AXButton","",4).len()==2
+    assert tree_query(v,"missing","","",4).len()==0
+    assert tree_query(v,"g","","",0).len()==0
+    let r=Rect{x:25.0,y:25.0,w:2.0,h:2.0}
+    let hits=tree_region(v,r,3)
+    assert hits.len()==3 && hits[0].id=="a" && hits[1].id=="b" && hits[2].id=="g"
+    assert tree_region(v,Rect{x:400.0,y:0.0,w:1.0,h:5.0},1).len()==0
+    v.partial=true
+    assert tree_query(v,"","","",5).len()==0 && tree_region(v,r,3).len()==0
+}
+test "AX scroll requires movement along the requested axis" {
+    let v=TreeView{pid:81,front:44,window:"w9",nodes:[
+        TreeNode{id:"s",role:"AXScrollBar",label:"Vertical scroll",state:"0.25",verbs:"scroll_up scroll_down"}
+    ]}
+    let next=v.clone()
+    next.nodes[0].state="0.4"
+    assert tree_verified(v,next,"scroll_down","s")
+    assert !tree_verified(v,next,"scroll_up","s")
+    assert !tree_verified(v,next,"scroll_right","s")
+    assert !tree_verified(v,v,"scroll_down","s")
+    assert tree_available("AXScrollBar","Horizontal scroll","0")=="scroll_right"
+    assert tree_available("AXScrollBar","Vertical scroll","1")=="scroll_up"
+}
+
+test "toolbar selection can be verified by an exact local section title only" {
+    assert tree_title_matches("Preferences — Appearance","appearance")
+    assert tree_title_matches("Appearance","Appearance")
+    assert !tree_title_matches("Appearance settings","Appearance")
+    assert !tree_title_matches("","")
+    let a=TreeView{pid:42,front:9,window:"w1",nodes:[TreeNode{id:"b",parent:"bar",role:"AXButton",label:"Details",verbs:"press"}]}
+    let b=a.clone()
+    b.nodes[0].state="on"
+    assert tree_verified(a,b,"press","b")
+    b.nodes[0].state=""
+    assert !tree_verified(a,b,"press","b")
+}

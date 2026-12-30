@@ -1,0 +1,200 @@
+namespace dive
+
+// WindowServer numbers identify a single surface, including behind another
+// app. Never fall back to a display crop, a window title or an app name.
+// _AXUIElementGetWindow is the same macOS bridge used by upstream ax.rs.
+struct WindowFrame {
+    pid:i32=0, id:u32=0, window:str="",bounds:Rect=Rect{x:0.0,y:0.0,w:0.0,h:0.0}
+    width:u64=0,height:u64=0,sample:Frame=Frame{}
+}
+
+fn capture_dimensions(r:Rect)->bool {
+    r.x>= -65536.0 && r.y>= -65536.0 && r.x<=65536.0 && r.y<=65536.0 &&
+    r.w>=32.0 && r.h>=32.0 && r.w<=8192.0 && r.h<=8192.0 && r.w*r.h<=20000000.0
+}
+fn same_capture_bounds(a:Rect,b:Rect)->bool {a.x==b.x && a.y==b.y && a.w==b.w && a.h==b.h}
+fn window_identity(a:WindowFrame,b:WindowFrame)->bool {
+    a.pid>0 && a.id!=0 && a.pid==b.pid && a.id==b.id && a.window==b.window &&
+    a.width>0 && a.height>0 && a.width==b.width && a.height==b.height &&
+    same_capture_bounds(a.bounds,b.bounds)
+}
+fn window_changed(a:WindowFrame,b:WindowFrame)->bool {
+    !window_identity(a,b) || changed(difference(a.sample,b.sample))
+}
+// Pixel centers in the exported image are mapped to global AX points.
+// Both spaces use the top left as origin. Negative monitor offsets are valid.
+fn window_point(f:WindowFrame,x:u64,y:u64)->Option<Point> {
+    if x>=f.width || y>=f.height || !capture_dimensions(f.bounds) {return .None}
+    .Some(Point{x:f.bounds.x+(x.to_f64()+0.5)*f.bounds.w/f.width.to_f64(),
+                y:f.bounds.y+(y.to_f64()+0.5)*f.bounds.h/f.height.to_f64()})
+}
+
+fn window_number(row:Obj,key:str)->i64 needs {Desk,IO,Mac} {
+    let .Some(v)=IO.value(row,ns(key)) else {return -1}
+    if Desk.typeOf(v)!=Desk.numberId() {return -1}
+    Desk.integer(v)
+}
+fn window_matches(root:Obj,win:Obj,pid:i32,id:u32,r:Rect)->bool needs {Desk,IO,Mac} {
+    if id==0 || pid<=0 || !editor_window(win,true) {return false}
+    let .Some(focused)=tree_window(root) else {return false}
+    defer Desk.release(focused)
+    if !Desk.equal(focused,win) {return false}
+    let current=0u32
+    if Desk.surface(win,mut current)!=0 || current!=id {return false}
+    let .Some(bounds)=gesture_bounds(win) else {return false}
+    if !same_capture_bounds(r,bounds) {return false}
+    if attr(root,"AXFocusedUIElement") is .Some(field) {
+        defer Desk.release(field)
+        if ax_text(field,"AXSubrole")=="AXSecureTextField" {return false}
+    }
+    // kCGWindowListOptionIncludingWindow = 8. Confirm ownership and sharing
+    // before and after the snapshot to reject window reuse during a capture.
+    let .Some(items)=Desk.wvInfo(8,id) else {return false}
+    defer Desk.release(items)
+    if Desk.count(items)!=1 {return false}
+    let row=Desk.at(items,0)
+    window_number(row,"kCGWindowOwnerPID")==pid.to_i64() &&
+    window_number(row,"kCGWindowNumber")==id.to_i64() && window_number(row,"kCGWindowSharingState")>0
+}
+
+// CoreGraphics supplies a premultiplied BGRA plane. A protected or
+// inaccessible surface may be fully transparent despite a non-null result.
+fn sample_window(image:Obj,space:Obj,mut out:Frame)->bool needs {Desk} {
+    let data:[u8;20736]=[0;20736]
+    let .Some(ctx)=Desk.wvContext(mut data,96,54,8,384,space,0x2002) else {return false}
+    Desk.wvDraw(ctx,Rect{x:0.0,y:0.0,w:96.0,h:54.0},image)
+    Desk.wvClose(ctx)
+    let visible=0u64
+    for i in 0..5184u64 {if data[i*4+3]>0 {visible+=1}}
+    if visible<32 {return false}
+    frame(mut out,data)
+    true
+}
+fn window_png(path:str,image:Obj,space:Obj,w:u64,h:u64)->bool needs {UI,Mac,IO,Desk} {
+    if !path.starts_with("/") || !path.ends_with(".png") || path.contains("/../") || path.contains("\0") {return false}
+    let .Some(ctx)=Desk.wvBitmap(0,w,h,8,w*4,space,0x2002) else {return false}
+    defer Desk.wvClose(ctx)
+    Desk.wvDraw(ctx,Rect{x:0.0,y:0.0,w:w.to_f64(),h:h.to_f64()},image)
+    let .Some(scaled)=Desk.wvSnapshot(ctx) else {return false}
+    defer Desk.wvRelease(scaled)
+    let .Some(rep)=Desk.wvRep(Mac.alloc(Desk.wvReps()),scaled) else {return false}
+    defer UI.release(rep)
+    // NSBitmapImageFileTypePNG = 4. Encode into a private caller-owned
+    // directory only after the target window has been validated.
+    let .Some(data)=Desk.wvEncode(rep,4,Desk.wvEmpty(IO.maps())) else {return false}
+    Desk.length(data)>0 && Desk.length(data)<=12582912 && Desk.wvSave(data,ns(path),true)
+}
+fn window_size(mut f:WindowFrame,w:u64,h:u64) {
+    f.width=w
+    f.height=h
+    if w>1280 || h>800 {
+        if w*800>=h*1280 {f.width=1280;f.height=h*1280/w}
+        else {f.width=w*800/h;f.height=800}
+    }
+}
+fn capture_bound_window(dest:MacState,path:str)->Option<WindowFrame> needs {Desk,Mac,IO,UI} {
+    if dest.pid<=0 || !Desk.trusted() || !Desk.wvPermitted() {return .None}
+    let .Some(app)=running(dest.name) else {return .None}
+    if Desk.pid(app)!=dest.pid || Desk.terminatedApp(app) {return .None}
+    let front=tree_front()
+    if front<=0 {return .None}
+    let root=Desk.application(dest.pid)
+    defer Desk.release(root)
+    let _=Desk.limit(root,0.07)
+    let .Some(win)=tree_window(root) else {return .None}
+    defer Desk.release(win)
+    let id=0u32
+    let .Some(r)=gesture_bounds(win) else {return .None}
+    if !capture_dimensions(r) || Desk.surface(win,mut id)!=0 || !window_matches(root,win,dest.pid,id,r) {return .None}
+    // Include this ID only, ignore framing and request nominal resolution.
+    let .Some(image)=Desk.wvCapture(r,8,id,17) else {return .None}
+    defer Desk.wvRelease(image)
+    let w=Desk.wvWidth(image)
+    let h=Desk.wvHeight(image)
+    if w==0 || h==0 || w>16384 || h>16384 || w*h>40000000 {return .None}
+    let key=tree_window_id(win)
+    if key!="w$id" {return .None}
+    let f=WindowFrame{pid:dest.pid,id,window:key,bounds:r}
+    window_size(mut f,w,h)
+    if f.width==0 || f.height==0 {return .None}
+    let space=Desk.wvSpace()
+    defer Desk.wvFree(space)
+    if !sample_window(image,space,mut f.sample) || !window_matches(root,win,dest.pid,id,r) {return .None}
+    if front!=tree_front() || Desk.terminatedApp(app) {return .None}
+    if !path.is_empty() && !window_png(path,image,space,f.width,f.height) {return .None}
+    .Some(f)
+}
+// Empty path requests local change detection without writing any pixels.
+// A failure never authorizes using a previously saved file.
+fn window_capture(dest:MacState,path:str)->Option<WindowFrame> needs {Desk,Mac,IO,UI} {
+    capture_bound_window(dest,path)
+}
+
+// Read-only. A retained hit is returned to the caller for role, action and
+// intent checks. Never dispatch input or target the global hit-test surface.
+fn window_hit(dest:MacState,f:WindowFrame,x:u64,y:u64)->Option<Obj> needs {Desk,Mac,IO,UI} {
+    if f.pid!=dest.pid || f.id==0 {return .None}
+    let .Some(pt)=window_point(f,x,y) else {return .None}
+    let .Some(live)=window_capture(dest,"") else {return .None}
+    if !window_identity(f,live) || !settled(difference(f.sample,live.sample)) {return .None}
+    let root=Desk.application(dest.pid)
+    defer Desk.release(root)
+    let _=Desk.limit(root,0.07)
+    let .Some(win)=tree_window(root) else {return .None}
+    defer Desk.release(win)
+    let ok=f.window==tree_window_id(win) && window_matches(root,win,dest.pid,f.id,f.bounds)
+    if !ok {return .None}
+    gesture_hit(root,win,pt)
+}
+
+test "window pixel mapping respects downscaling and negative display offsets" {
+    let f=WindowFrame{pid:42,id:1,bounds:Rect{x: -1600.0,y: -80.0,w:1600.0,h:800.0}}
+    window_size(mut f,3200,1600)
+    assert f.width==1280 && f.height==640
+    let .Some(p)=window_point(f,0,0) else {assert false;return}
+    assert p.x== -1599.375 && p.y== -79.375
+    assert window_point(f,1280,0) is .None && window_point(f,0,640) is .None
+    window_size(mut f,1000,2000)
+    assert f.width==400 && f.height==800
+    window_size(mut f,640,480)
+    assert f.width==640 && f.height==480
+}
+test "pixel equality alone cannot identify the same window" {
+    let f=WindowFrame{pid:42,id:1,bounds:Rect{x:0.0,y:0.0,w:600.0,h:300.0},width:600,height:300}
+    let b=WindowFrame{pid:42,id:1,bounds:f.bounds,width:600,height:300}
+    assert !window_changed(f,b)
+    b.id=2
+    assert window_changed(f,b)
+    b.id=1
+    b.pid=43
+    assert window_changed(f,b)
+    b.pid=42
+    b.bounds.x=1.0
+    assert window_changed(f,b)
+    b.bounds.x=0.0
+    for i in 0..5184u64 {b.sample.luma[i]=127}
+    assert window_changed(f,b)
+}
+
+test "window preview derives PNG from synthetic pixels without screen access" {
+    provide {std.sys.Host,std.os.Libc,UI,Mac,Desk,IO} {
+        let pool=Mac.pool()
+        defer Mac.drain(pool)
+        let base=std.os.temp_dir("/tmp","dive-window-png")?
+        defer {let _=std.os.remove_all(base) ?? ()}
+        let rgba:[u8;20736]=[255;20736]
+        let space=Desk.wvSpace()
+        defer Desk.wvFree(space)
+        let .Some(ctx)=Desk.wvContext(mut rgba,96,54,8,384,space,0x2002) else {assert false;return}
+        defer Desk.wvClose(ctx)
+        let .Some(image)=Desk.wvSnapshot(ctx) else {assert false;return}
+        defer Desk.wvRelease(image)
+        let sample=Frame{}
+        assert sample_window(image,space,mut sample) && sample.luma[100]>245
+        let path="$base/preview.png"
+        assert window_png(path,image,space,48,27)
+        let raw=std.sys.Fs.read_regular_bounded(path,12582912)?.into_vec()
+        assert raw.len()>24 && raw[0]==137 && raw[1]==80 && raw[2]==78 && raw[3]==71
+        assert raw[19]==48 && raw[23]==27
+    }
+}

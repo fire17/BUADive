@@ -1,0 +1,206 @@
+namespace dive
+
+// Local, explicit tab navigation. No web areas, URL attributes, address
+// fields, history, Apple events, key events or activation. Results belong
+// only in local_result, never a model request, memory or trace.
+struct TabsRequest {op:str="",app:str="",target:str=""}
+@derive(Eq)
+struct NativeTab {id:str,window:str,label:str,state:str}
+struct TabWalk {
+    keys:Obj,pid:i32,until:u64,tabs:Vec<NativeTab>=[],seen:u64=0,
+    want:str="",hit:Option<Obj> = .None,failed:bool=false
+}
+fn tabs_app(value:str)->str {
+    let name=value.trim()
+    for prefix in ["־","-"] {
+        if name.starts_with(prefix) {return name[prefix.len..name.len].trim()}
+    }
+    name
+}
+fn tabs_request(raw:str)->TabsRequest {
+    let text=phrase_key(raw)
+    let bad=TabsRequest{op:"invalid"}
+    for prefix in ["list tabs in ","show tabs in ","list browser tabs in ","הצג לשוניות ב","הצג כרטיסיות ב"] {
+        if !text.starts_with(prefix) {continue}
+        let app=tabs_app(text[prefix.len..text.len])
+        if !installed_leaf(app) {return bad}
+        return TabsRequest{op:"list",app}
+    }
+    for prefix in ["switch to tab ","switch tab ","select tab ","עבור ללשונית ","עבור לכרטיסייה ","בחר לשונית "] {
+        if !text.starts_with(prefix) {continue}
+        let tail=text[prefix.len..text.len].trim()
+        let sep=if prefix.byte(0)>127 {" ב"} else {" in "}
+        if !tail.contains(sep) && !tab_request(raw,true).is_empty() {return TabsRequest{}}
+        let split=tail.rfind(sep) ?? return bad
+        let app=tabs_app(tail[split+sep.len..tail.len])
+        let target=tail[0..split].trim()
+        if !installed_leaf(app) || !ax_plain(target,256) || target.trim().is_empty() {return bad}
+        return TabsRequest{op:"switch",app,target}
+    }
+    TabsRequest{}
+}
+fn tabs_pick(tabs:Vec<NativeTab>,query:str)->Option<NativeTab> {
+    let key=std.text.ascii_lower_str(query.trim())
+    if key.is_empty() {return .None}
+    let numeric=true
+    for k in 0..key.len {if key.byte(k)<48 || key.byte(k)>57 {numeric=false;break}}
+    if numeric {
+        let i=std.text.parse_u64(key) ?? return .None
+        if i<1 || i>tabs.len() {return .None}
+        return .Some(tabs[i-1].clone())
+    }
+    // Exact title first. A fragment must identify just one tab across
+    // all standard windows, even if the currently selected tab matches.
+    for pass in 0..2u64 {
+        let hit:Option<NativeTab> = .None
+        for t in tabs {
+            let name=std.text.ascii_lower_str(t.label)
+            if name.is_empty() || (pass==0 && name!=key) || !name.contains(key) {continue}
+            if hit is .Some {return .None}
+            hit=.Some(t.clone())
+        }
+        if hit is .Some {return hit}
+    }
+    .None
+}
+fn tabs_list(tabs:Vec<NativeTab>)->str {
+    let rows:Vec<str>=[]
+    for i in 0..tabs.len() {
+        let t=tabs[i]
+        let marker=if t.state=="on" {" •"} else {""}
+        let label=if t.label.is_empty() {"Untitled"} else {t.label.clone()}
+        rows.push("${i+1}$marker · ${t.window} · $label")
+    }
+    std.text.join(rows,"\n")
+}
+fn tabs_kind(role:str,sub:str,group:bool)->bool {
+    sub=="AXTabButton" || role=="AXTab" || (group && role=="AXRadioButton")
+}
+fn tabs_scan(mut s:TabWalk,item:Obj,win:str,depth:u64,group:bool) needs {Desk,Mac,std.sys.Clock} {
+    if s.failed {return}
+    if depth>16 || s.seen>=560 || now()>=s.until {s.failed=true;return}
+    s.seen+=1
+    let raw=0u64
+    if Desk.batch(item,s.keys,0,mut raw)!=0 || raw==0 {s.failed=true;return}
+    let meta=Obj{raw}
+    defer Desk.release(meta)
+    if Desk.count(meta)!=5 {s.failed=true;return}
+    let role=ax_meta(meta,0)
+    let sub=ax_meta(meta,1)
+    if ax_flag(meta,2,false) || sub=="AXSecureTextField" {return}
+    if role=="AXSheet" || role=="AXDialog" {s.failed=true;return}
+    if tabs_kind(role,sub,group) {
+        if tree_pid(item)!=s.pid {s.failed=true;return}
+        let label=ax_accessible(item,false)
+        if !ax_plain(label,256) || label.contains("://") || tree_sensitive(label) {label=""}
+        let state=tree_state(item,"AXTab",ax_flag(meta,3,true),ax_flag(meta,4,false))
+        if state.is_empty() && Desk.typeOf(Desk.at(meta,4))==Desk.boolId() {state="off"}
+        let id="$win-${Desk.treeToken(item)}"
+        if id==s.want {
+            if s.hit is .Some {s.failed=true;return}
+            s.hit=.Some(Desk.treeHold(item))
+        }
+        s.tabs.push(NativeTab{id,window:win.clone(),label,state})
+        return
+    }
+    if !tree_container(role) && role!="AXList" && role!="AXOutline" {return}
+    // Prefer the native tab collection over a group's document subtree.
+    if role=="AXTabGroup" && attr(item,"AXTabs") is .Some(strip) {
+        defer Desk.release(strip)
+        if Desk.typeOf(strip)==Desk.arrayId() && Desk.count(strip)>0 {
+            for i in 0..Desk.count(strip) {
+                if s.failed {break}
+                tabs_scan(mut s,Desk.at(strip,i),win,depth+1,true)
+            }
+            return
+        }
+    }
+    let .Some(children)=attr(item,"AXChildren") else {return}
+    defer Desk.release(children)
+    if Desk.typeOf(children)!=Desk.arrayId() {s.failed=true;return}
+    for i in 0..Desk.count(children) {
+        if s.failed {break}
+        tabs_scan(mut s,Desk.at(children,i),win,depth+1,role=="AXTabGroup")
+    }
+}
+fn tabs_snapshot(root:Obj,pid:i32,keys:Obj,want:str)->TabWalk needs {Desk,Mac,std.sys.Clock} {
+    let s=TabWalk{keys,pid,want:want.clone(),until:now()+600000}
+    let .Some(windows)=attr(root,"AXWindows") else {s.failed=true;return s}
+    defer Desk.release(windows)
+    if Desk.typeOf(windows)!=Desk.arrayId() || Desk.count(windows)>16 {s.failed=true;return s}
+    for i in 0..Desk.count(windows) {
+        let win=Desk.at(windows,i)
+        if tree_pid(win)!=pid || !editor_window(win,true) {continue}
+        let id=tree_window_id(win)
+        if id.is_empty() {s.failed=true;break}
+        tabs_scan(mut s,win,id,0,false)
+        if s.failed {break}
+    }
+    s
+}
+fn tabs_command(raw:str)->str needs {Desk,Mac,IO,UI,std.sys.Clock} {
+    let q=tabs_request(raw)
+    if q.op.is_empty() {return ""}
+    if q.op=="invalid" {return "Blocked · Use list tabs in APP or switch tab TITLE in APP."}
+    let front=tree_front()
+    if !Desk.trusted() || front<=0 {return "Blocked · Accessibility or foreground unavailable."}
+    let name=watch_app(q.app,MacState{})
+    if name.is_empty() {return "Blocked · Name a running app."}
+    let .Some(app)=running(name) else {return "Blocked · Cannot identify a single running app."}
+    let pid=Desk.pid(app)
+    let root=Desk.application(pid)
+    defer Desk.release(root)
+    if Desk.limit(root,0.05)!=0 {return "Blocked · Cannot inspect app."}
+    let keys=Mac.auto(UI.create(IO.array()))
+    for key in ["AXRole","AXSubrole","AXHidden","AXEnabled","AXSelected"] {IO.append(keys,ns(key))}
+    let first=tabs_snapshot(root,pid,keys,"")
+    if first.failed || Desk.terminatedApp(app) || tree_front()!=front {return "Blocked · Tab inventory incomplete or target changed."}
+    if first.tabs.len()==0 {return "Blocked · No native tab controls available."}
+    if q.op=="list" {return tabs_list(first.tabs)}
+    let .Some(t)=tabs_pick(first.tabs,q.target) else {return "Blocked · No unique tab. Use its list number."}
+    if t.state=="on" {return "Tab already selected."}
+    if t.state!="off" {return "Blocked · Cannot verify current tab state."}
+    let check=tabs_snapshot(root,pid,keys,t.id)
+    let .Some(item)=check.hit else {return "Blocked · Tab disappeared."}
+    defer Desk.release(item)
+    if check.failed || first.tabs!=check.tabs || tree_pid(item)!=pid {return "Blocked · Tab list changed."}
+    let .Some(win)=attr(item,"AXWindow") else {return "Blocked · Tab window unavailable."}
+    defer Desk.release(win)
+    if tree_window_id(win)!=t.window || !editor_window(win,true) || Desk.terminatedApp(app) || tree_front()!=front {return "Blocked · Tab window or foreground changed."}
+    let uncertain="Unconfirmed · Tab action was not repeated."
+    if Desk.press(item,ns("AXPress"))!=0 {return uncertain}
+    for delay in [20i64,50i64,100i64] {
+        std.sys.Clock.sleep(std.time.millis(delay))
+        if tree_front()!=front || Desk.terminatedApp(app) {return uncertain}
+        let after=tabs_snapshot(root,pid,keys,t.id)
+        let .Some(selected)=after.hit else {return uncertain}
+        defer Desk.release(selected)
+        if after.failed || !Desk.equal(item,selected) || tree_front()!=front {return uncertain}
+        for n in after.tabs {
+            if n.id==t.id && n.window==t.window && n.state=="on" {return "Tab selected and verified."}
+        }
+    }
+    uncertain
+}
+
+test "local native tab selection resolves titles across windows without guessing" {
+    let a=NativeTab{id:"a",window:"w1",label:"Research",state:"off"}
+    let b=NativeTab{id:"b",window:"w2",label:"Research index",state:"on"}
+    let v:Vec<NativeTab>=[a.clone(),b.clone()]
+    assert tabs_pick(v,"research")==.Some(a.clone())
+    assert tabs_pick(v,"index")==.Some(b.clone())
+    assert tabs_pick(v,"res") is .None
+    assert tabs_pick(v,"2")==.Some(b.clone())
+    assert tabs_pick(v,"0") is .None && tabs_pick(v,"3") is .None
+    assert tabs_kind("AXRadioButton","AXTabButton",false)
+    assert !tabs_kind("AXRadioButton","",false) && !tabs_kind("AXWebArea","",false)
+    assert tabs_request("List tabs in Example Viewer").app=="example viewer"
+    assert tabs_request("Switch tab Index in Example Viewer").target=="index"
+    assert tabs_request("בחר לשונית מחקר בExample").target=="מחקר"
+    assert tabs_request("הצג לשוניות ב־Example.").app=="example"
+    assert tabs_request("Switch tab index").op=="invalid"
+    assert local_request("Select tab Stopwatch").op.is_empty()
+    assert local_request("בחר לשונית מילון").op.is_empty()
+    assert tabs_request("Read tab content").op==""
+    assert !desktop(action("switch_tab","2"))
+}

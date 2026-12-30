@@ -6,6 +6,8 @@ A native macOS desktop agent built with [Love](https://github.com/fire17/Love/bl
 
 ## Start
 
+[Background commands and limits](docs/Background.md) · [Subsystem audit and live trials](docs/Parity.md)
+
 Launch **BUA Dive Love** and type in the focused command field. Press **Return** or click **Send**. For speech, click **Start voice**. English and Hebrew commands use the same dispatcher. Typing, spaces and Return leave the mic alone. Your Mac may ask for microphone access. The default target is the Mac. Direct dictation starts only on request. Dive leaves Caps Lock and standalone RealTalk settings alone.
 
 **OpenAI** is the default. DiveLink connects directly to `gpt-realtime-2.1` at low effort for plans and images, and `gpt-live-transcribe` for dictation. It uses `OPENAI_API_KEY` if provided, otherwise the existing local Codex login, read only. The login is never bundled. It must be current and entitled to the requested models. The helper cannot refresh it. Model requests may consume quota. A warm connection serializes independent proposals. The app adds the last verified target name to Mac tasks.
@@ -41,7 +43,11 @@ Use `Use mini` to try `gpt-realtime-2.1-mini`. `Use RealTalk` switches to an ins
 
 **Activity** holds the controls, provider selection, live events, Love paths and model comparison. Close it to keep working by voice or text. **Trace** keeps 240 recent events. **Inside** shows stored values. Events may contain private data.
 
-### Run history and background review in 0.9
+### Background control in 0.10
+
+Type or say **Open Dictionary in the background then find the view for synonyms**. Try **In Dictionary, select Dictionary** to return. Home → Examples → Work in the background has editable commands. The control loop resolves the named process, observes the window, acts once and checks the result. Matching a control exactly can avoid a model round trip. Scoped visual requests send the target window to the selected provider. [See instructions and privacy boundaries](docs/Background.md).
+
+### Run history and background review
 
 Say or type `Close WhatsApp`, `תסגור וואטסאפ בבקשה` or `Close Clock`. Dive resolves a single running app, presses its own close button and checks that a window went away. `Quit Clock` asks macOS for a normal quit. Apps can leave a background process. Dive reports that distinction and never dismisses save dialogs. `Open Clock and go to Stopwatch` uses local navigation. Private label sharing, screenshots, uncertain targets and sending a message can still need user input.
 
@@ -176,6 +182,6 @@ open "$APP"
 
 ## Scope
 
-Apple Silicon macOS test build. Windows, Linux, general drawing and 3D editing, the global overlay, arbitrary browser automation, full cross-provider failover and upstream MCP are outside this port. Projects and games use the selected realtime adapter. Normal planner, target and scheduling bindings can change while Dive runs. The standalone Agent Wayz Love viewer follows development of this port. Activity follows the running app.
+Apple Silicon macOS test build. Windows, Linux, general drawing and 3D editing, a global always-on overlay, arbitrary browser automation, full cross-provider failover and the HTTP MCP transport are outside this port. Projects and games use the selected realtime adapter. Normal planner, target and scheduling bindings can change while Dive runs. The standalone Agent Wayz Love viewer follows development of this port. Activity follows the running app.
 
 [MIT](LICENSE) · [Love runtime license](vendor/love/LICENSE) · [Flow license](vendor/flow/LICENSE)

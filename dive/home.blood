@@ -5,7 +5,7 @@ namespace dive
 const HOME_W:f64=420.0
 const HOME_H:f64=448.0
 struct Home { window:Obj,root:Obj,canvas:Obj,input:Obj,page:Option<Obj> = .None }
-fn home_window(app:Obj) -> Home needs { Mac,UI } {
+fn home_window(app:Obj,quiet:bool) -> Home needs { Mac,UI } {
     let window=UI.window(Mac.alloc(UI.windows()),Rect{x:0.0,y:0.0,w:HOME_W,h:HOME_H},7,2,false)
     UI.title(window,ns("Dive"))
     UI.releaseClose(window,false)
@@ -17,9 +17,12 @@ fn home_window(app:Obj) -> Home needs { Mac,UI } {
     let input=field(root,49.0,HEIGHT-HOME_H+282.0,245.0,"Type a command…")
     UI.axLabel(input,ns("Command"))
     if UI.appearance(UI.appearances(),ns("NSAppearanceNameAqua")) is .Some(style) { UI.setAppearance(input,style) }
-    UI.show(window,0)
-    UI.activate(app,true)
-    let _=UI.focus(window,input)
+    if quiet {UI.behind(window,0)}
+    else {
+        UI.show(window,0)
+        UI.activate(app,true)
+        let _=UI.focus(window,input)
+    }
     Home {window,root,canvas,input}
 }
 
@@ -45,7 +48,7 @@ fn home_draw(mut h:Home,s:Session) needs {Mac,UI,IO} {
     let left=if ready {330.0} else if on {312.0} else {346.0}
     bold(v,left,26.0,96.0,state,13.0,if ready {TEAL} else {SUB})
     let access=access_wait(s)
-    let contact=if s.job.status=="Contact" {contact_display(s.contact)} else {""}
+    let contact=if !s.local_result.is_empty() {s.local_result.clone()} else if s.job.status=="Contact" {contact_display(s.contact)} else {""}
     if s.examples>0 {examples_draw(v,s.examples)} else {
     if access {
         box(v,84.0,87.0,252.0,45.0,0xd8f3ec,14.0)
@@ -74,7 +77,7 @@ fn home_draw(mut h:Home,s:Session) needs {Mac,UI,IO} {
         else if error { "Stopped" } else if on && !ready { "Starting voice…" } else if ready { "Go ahead" } else if idle { "What can I do?" } else { "Ready" }
     label(v,17.0,162.0,386.0,title,if title.len>24 {19.0} else {26.0},INK,0.48,true)
     let detail=if access {"Allow BUA Dive Love in Accessibility"} else if idle { "Try “Open Calculator” or “Start demo”" } else if frame { "Kept on this Mac" }
-        else if !contact.is_empty() {if s.contact.step=="found" {"Say “Send him…” or “שלח לו…”"} else if s.contact.step=="choose" {"Say the number or type a full name"} else {"Draft saved in Dive"}}
+        else if !s.local_result.is_empty() {s.notice.clone()} else if !contact.is_empty() {if s.contact.step=="found" {"Say “Send him…” or “שלח לו…”"} else if s.contact.step=="choose" {"Say the number or type a full name"} else {"Draft saved in Dive"}}
         else if check { review_target(s.job.plan.steps[s.job.at],s.dest) } else if s.job.status=="Ready" && s.show.step==22 { "Open Activity for the full observation" }
         else if s.game.active { s.game.last.clone() } else if busy && !s.show.busy { s.job.goal.clone() } else if s.show.busy { s.show.detail.clone() }
         else if s.job.status=="Ready" && s.show.step==11 { "Try “Open PDF” or “Open project”" }
@@ -82,7 +85,7 @@ fn home_draw(mut h:Home,s:Session) needs {Mac,UI,IO} {
         else if !s.notice.is_empty() { s.notice.clone() }
         else if on { "Say “Cancel” or “Actually, open Clock”" } else { "English and Hebrew" }
     label(v,15.0,208.0,390.0,detail,14.0,if error {RED} else {SUB},0.05,true)
-    let help=if speech_hold(s) || (on && s.words.starts_with("Repeat")) {s.words.clone()} else if access {if s.job.status=="Contact" {"Contact lookup resumes when access is ready"} else {"Checking automatically · Esc to cancel"}} else if !contact.is_empty() {if s.contact.step=="found" {"Verified in WhatsApp · Nothing sent"} else {"Nothing sent"}} else if check { "“Allow action” or “Cancel”" } else if frame { "“Share frame” for a description · Esc to close" }
+    let help=if speech_hold(s) || (on && s.words.starts_with("Repeat")) {s.words.clone()} else if access {if s.job.status=="Contact" {"Contact lookup resumes when access is ready"} else {"Checking automatically · Esc to cancel"}} else if !s.local_result.is_empty() {"Local result"} else if !contact.is_empty() {if s.contact.step=="found" {"Verified in WhatsApp · Nothing sent"} else {"Nothing sent"}} else if check { "“Allow action” or “Cancel”" } else if frame { "“Share frame” for a description · Esc to close" }
         else if s.watch.active {s.watch.summary.clone()} else if on && !s.words.is_empty() && s.words!="Listening · HE / EN" { s.words.clone() } else if on { if s.last_voice.is_empty() { "English  ·  עברית" } else { s.last_voice.clone() } } else if s.capture.enabled {"Online speech · Runs & audio saved locally"} else {"Online speech · Run recording off"}
     label(v,21.0,233.0,378.0,help,13.0,tint,0.20,true)
     }
@@ -180,9 +183,9 @@ fn toggle_inspector(mut s:Session,sh:Shell,visible:bool) needs {UI} {
     s.tick+=1
 }
 
-fn simple(dir:str,fixture:str) needs { IO,UI,Mac,Desk,Pixels,Alert,std.sys.Clock,std.sys.Stdio,std.sys.Fs } fails { love.Error,std.sys.IoError } {
+fn simple(dir:str,fixture:str,quiet:bool) needs { IO,UI,Mac,Desk,Pixels,Alert,std.sys.Clock,std.sys.Stdio,std.sys.Fs } fails { love.Error,std.sys.IoError } {
     let sh=inspector(false)
-    let h=home_window(sh.app)
+    let h=home_window(sh.app,quiet)
     let s=begin(dir)?
     replace_binding(mut s,Binding {target:"Mac",provider:"OpenAI",model:REALTIME})?
     s.previous=.None
@@ -242,6 +245,7 @@ fn simple(dir:str,fixture:str) needs { IO,UI,Mac,Desk,Pixels,Alert,std.sys.Clock
             }
             if s.speech.len()==0 { break }
         }
+        markers_tick(mut s.markers,s.dest)
         if s.watch.active {watch_tick(mut s)}
         if !speech_hold(s) && s.game.active { game_tick(mut s) }
         if !speech_hold(s) && (s.show.busy || s.show.music.len()>0) {
@@ -269,7 +273,7 @@ fn simple(dir:str,fixture:str) needs { IO,UI,Mac,Desk,Pixels,Alert,std.sys.Clock
             std.sys.Stdio.write_out("${s.job.status} · ${s.notice} · ${s.show.detail} · ${s.show.folder}\n")?
             break
         }
-        let delay=if access_wait(s) && s.speech.len()==0 && !s.show.busy && !s.game.active {0.25} else if s.job.status=="Contact" && s.speech.len()==0 {if contact_display(s.contact).is_empty() {0.035} else {0.25}} else if fixtureRun || s.game.active || s.speech.len()>0 || s.job.status=="Planning" || s.job.status=="Launching" || (s.show.busy && !s.show.hold && s.show.step!=21) || (s.job.status=="Running" && !s.job.paused) {0.016}
+        let delay=if s.markers.overlay is .Some {0.05} else if access_wait(s) && s.speech.len()==0 && !s.show.busy && !s.game.active {0.25} else if s.job.status=="Contact" && s.speech.len()==0 {if contact_display(s.contact).is_empty() {0.035} else {0.25}} else if s.job.status=="Background" {0.012} else if fixtureRun || s.game.active || s.speech.len()>0 || s.job.status=="Planning" || s.job.status=="Launching" || (s.show.busy && !s.show.hold && s.show.step!=21) || (s.job.status=="Running" && !s.job.paused) {0.016}
             else if s.dest.deadline!=0 {0.055} else if s.watch.active || s.planner.len()>0 || s.show.music.len()>0 {0.140} else {3600.0}
         if UI.event(sh.app,std.u64.MAX,UI.after(UI.dates(),delay),mode,true) is .Some(e) {
             let id=window_action(h,sh,e)
@@ -318,6 +322,7 @@ fn simple(dir:str,fixture:str) needs { IO,UI,Mac,Desk,Pixels,Alert,std.sys.Clock
     listen_stop(mut s)
     close_worker(mut s.show.worker)
     close_worker(mut s.show.brain)
+    hide_numbers(mut s.markers)
     close_worker(mut s.show.music)
     close_worker(mut s.planner)
 }

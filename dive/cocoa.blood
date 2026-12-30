@@ -37,6 +37,7 @@ extern service UI {
     @objc("initWithContentRect:styleMask:backing:defer:") fn window(o: Obj, move r: Rect, mask: u64, backing: u64, late: bool) -> Obj
     @objc("contentView") fn content(o: Obj) -> Obj
     @objc("center") fn center(o: Obj)
+    @objc("orderBack:") fn behind(o:Obj,sender:u64)
     @objc("orderOut:") fn hide(o:Obj,sender:u64)
     @objc("makeKeyAndOrderFront:") fn show(o: Obj, sender: u64)
     @objc("makeFirstResponder:") fn focus(o: Obj, field: Obj) -> bool

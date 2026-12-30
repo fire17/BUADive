@@ -1,0 +1,283 @@
+namespace dive
+
+// A transient, read-only number layer. Numbers are the same cN references
+// used by the planner for THIS snapshot. No event or label is replayed.
+struct MarkerBadge { index:u64, bounds:Rect }
+struct Markers {
+    overlay:Option<Obj> = .None, view:TreeView=TreeView{}, badges:Vec<MarkerBadge>=[]
+    frame:Rect=Rect{x:0.0,y:0.0,w:0.0,h:0.0}, expires:u64=0, next:u64=0
+}
+fn marker_command(raw:str)->str {
+    match phrase_key(raw) {
+        "show numbers"|"show control numbers"|"show_numbers"|"הצג מספרים"|"תראה מספרים"|"תראה לי מספרים"=>"show_numbers",
+        "clear annotations"|"clear highlights"|"נקה סימונים"|"hide numbers"|"hide control numbers"|"hide_numbers"|"הסתר מספרים"|"תסתיר מספרים"=>"hide_numbers",
+        _=>""
+    }
+}
+fn marker_free(taken:Vec<MarkerBadge>,r:Rect)->bool {
+    for badge in taken {
+        let p=badge.bounds
+        if r.x<p.x+p.w+1.0 && r.x+r.w+1.0>p.x && r.y<p.y+p.h+1.0 && r.y+r.h+1.0>p.y {return false}
+    }
+    true
+}
+fn marker_badges(view:TreeView,r:Rect)->Vec<MarkerBadge> {
+    let out:Vec<MarkerBadge>=[]
+    if !tree_usable(view) || view.pid!=view.front || !capture_dimensions(r) {return out}
+    for i in 0..view.nodes.len() {
+        if out.len()>=64 {break}
+        let n=view.nodes[i]
+        if !tree_control(n.role) && n.role!="AXTab" {continue}
+        if marker_verb(n).is_empty() {continue}
+        let left=n.x.to_f64()-r.x
+        let top=n.y.to_f64()-r.y
+        let w=n.w.to_f64()
+        let h=n.h.to_f64()
+        if w<6.0 || h<6.0 || left<0.0 || top<0.0 || left+w>r.w || top+h>r.h {continue}
+        let width=if i<10 {19.0} else if i<100 {24.0} else {30.0}
+        // Flip Y exactly once to convert AX points into panel-local AppKit points.
+        let y=r.h-top-h*0.5-9.0
+        if y<0.0 {y=0.0}
+        if y+18.0>r.h {y=r.h-18.0}
+        for x in [left,left+w-width] {
+            if x<0.0 || x+width>r.w {continue}
+            let bounds=Rect{x,y,w:width,h:18.0}
+            if !marker_free(out,bounds) {continue}
+            out.push(MarkerBadge{index:i,bounds})
+            break
+        }
+    }
+    out
+}
+fn marker_node(m:Markers,number:u64)->Option<TreeNode> {
+    for badge in m.badges {
+        if badge.index==number && number<m.view.nodes.len() {return .Some(m.view.nodes[number].clone())}
+    }
+    .None
+}
+fn marker_window(pid:i32,id:str)->Option<Rect> needs {Desk,Mac} {
+    if pid<=0 || tree_front()!=pid {return .None}
+    let root=Desk.application(pid)
+    defer Desk.release(root)
+    if Desk.limit(root,0.03)!=0 {return .None}
+    let .Some(win)=tree_window(root) else {return .None}
+    defer Desk.release(win)
+    if Desk.limit(win,0.03)!=0 || tree_pid(win)!=pid || tree_window_id(win)!=id || !editor_window(win,true) {return .None}
+    gesture_bounds(win)
+}
+fn marker_draw(parent:Obj,badge:MarkerBadge) needs {UI,Mac} {
+    let box=panel(parent,badge.bounds,0x1557c1,6.0)
+    UI.border(UI.layer(box),1.0)
+    UI.edge(UI.layer(box),UI.cg(color(0xffffff)))
+    let o=UI.label(UI.labels(),ns("${badge.index}"))
+    UI.setFont(o,UI.mono(UI.fonts(),11.0,0.6))
+    UI.ink(o,color(0xffffff))
+    UI.setFrame(o,Rect{x:0.0,y:2.0,w:badge.bounds.w,h:14.0})
+    UI.align(o,1)
+    UI.add(box,o)
+}
+fn hide_numbers(mut m:Markers) needs {UI} {
+    if m.overlay is .Some(o) {
+        UI.hide(o,0)
+        UI.release(o)
+    }
+    m=Markers{}
+}
+fn marker_highlight(view:TreeView,r:Rect,query:str)->Option<Rect> {
+    if query.is_empty() || !tree_usable(view) || view.pid!=view.front || !capture_dimensions(r) {return .None}
+    let hit:Option<Rect> = .None
+    for n in view.nodes {
+        if !tree_control(n.role) && n.role!="AXTab" {continue}
+        if tree_sensitive(n.label) || !ax_plain(n.label,96) || phrase_key(n.label)!=query {continue}
+        if hit is .Some {return .None}
+        let left=n.x.to_f64()-r.x
+        let top=n.y.to_f64()-r.y
+        let w=n.w.to_f64()
+        let h=n.h.to_f64()
+        if w<6.0 || h<6.0 || left<0.0 || top<0.0 || left+w>r.w || top+h>r.h {return .None}
+        hit=.Some(Rect{x:left,y:r.h-top-h,w,h})
+    }
+    hit
+}
+fn marker_outline(root:Obj,r:Rect) needs {UI,Mac} {
+    let v=Mac.auto(UI.frame(Mac.alloc(UI.views()),r))
+    UI.layers(v,true)
+    UI.round(UI.layer(v),5.0)
+    UI.border(UI.layer(v),3.0)
+    UI.edge(UI.layer(v),UI.cg(color(0x0a84ff)))
+    UI.add(root,v)
+}
+fn show_numbers(mut m:Markers,dest:MacState)->str needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    marker_show(mut m,dest,"")
+}
+fn marker_show(mut m:Markers,dest:MacState,query:str)->str needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    hide_numbers(mut m)
+    if dest.pid<=0 || tree_front()!=dest.pid {return "Blocked · The bound app must already be in front"}
+    let view=tree_snapshot(dest)
+    if !tree_usable(view) || view.pid!=dest.pid || view.front!=dest.pid {return "Blocked · No stable foreground controls"}
+    let .Some(r)=marker_window(dest.pid,view.window) else {return "Blocked · Window unavailable"}
+    let badges:Vec<MarkerBadge>=[]
+    let outline=marker_highlight(view,r,query)
+    if query.is_empty() {
+        badges=marker_badges(view,r)
+        if badges.len()==0 {return "Blocked · No numbered controls available"}
+    } else if outline is .None {return "Blocked · Need a unique visible control label"}
+    let screens=Desk.windowScreens(UI.screens())
+    if Desk.count(screens)==0 {return "Blocked · Display unavailable"}
+    let height=Desk.screenBounds(Desk.at(screens,0)).h
+    let bounds=Rect{x:r.x,y:height-r.y-r.h,w:r.w,h:r.h}
+    // Borderless NSPanel, NSWindowStyleMaskNonactivatingPanel (1 << 7).
+    let o=UI.window(Mac.alloc(Desk.markerPanels()),bounds,128,2,false)
+    UI.releaseClose(o,false)
+    Desk.markerPass(o,true)
+    Desk.markerShadow(o,false)
+    Desk.markerHides(o,false)
+    Desk.markerOpaque(o,false)
+    Desk.markerExclude(o,true)
+    Desk.markerLevel(o,3)
+    UI.background(o,UI.rgb(UI.colors(),0.0,0.0,0.0,0.0))
+    let root=UI.content(o)
+    if outline is .Some(highlight) {marker_outline(root,highlight)}
+    for badge in badges {marker_draw(root,badge)}
+    let n=badges.len()
+    m=Markers{overlay:.Some(o),view,badges,frame:r,expires:now()+8000000}
+    let .Some(live)=marker_window(dest.pid,m.view.window) else {
+        hide_numbers(mut m)
+        return "Blocked · Window disappeared"
+    }
+    if !same_capture_bounds(live,r) || !same_capture_bounds(Desk.screenBounds(o),bounds) || tree_front()!=dest.pid {
+        hide_numbers(mut m)
+        return "Blocked · Window changed"
+    }
+    Desk.markerOrder(o,0)
+    if tree_front()!=dest.pid || !UI.visible(o) {
+        hide_numbers(mut m)
+        return "Blocked · Cannot display numbers without taking focus"
+    }
+    if query.is_empty() {"Showing $n control numbers"} else {"Highlighted control"}
+}
+fn markers_tick(mut m:Markers,dest:MacState) needs {Desk,Mac,UI,std.sys.Clock} {
+    if m.overlay is .None {return}
+    let t=now()
+    if t>=m.expires || m.view.pid!=dest.pid || tree_front()!=dest.pid {hide_numbers(mut m);return}
+    if t<m.next {return}
+    m.next=t+120000
+    let .Some(r)=marker_window(dest.pid,m.view.window) else {hide_numbers(mut m);return}
+    if !same_capture_bounds(r,m.frame) {hide_numbers(mut m)}
+}
+
+test "number overlays are explicit and never project a background snapshot" {
+    assert marker_command("Show numbers.")=="show_numbers" && marker_command("הסתר מספרים")=="hide_numbers"
+    assert marker_command("show numbers and click").is_empty()
+    let r=Rect{x: -500.0,y:50.0,w:500.0,h:300.0}
+    let view=TreeView{pid:3,front:2,window:"w4",nodes:[
+        TreeNode{role:"AXWindow"},
+        TreeNode{role:"AXButton",label:"Next",verbs:"press",x: -470,y:90,w:32,h:20},
+        TreeNode{role:"AXButton",label:"Back",verbs:"press",x: -470,y:90,w:32,h:20},
+        TreeNode{role:"AXButton",label:"Send",verbs:"press",x: -180,y:175,w:32,h:20},
+        TreeNode{role:"AXButton",label:"Back",verbs:"press",x: -10,y:190,w:32,h:20}
+    ]}
+    assert marker_badges(view,r).len()==0
+    view.front=3
+    let badges=marker_badges(view,r)
+    assert badges.len()==1 && badges[0].index==1
+    assert badges[0].bounds.x==30.0 && badges[0].bounds.y==241.0
+    let m=Markers{view,badges}
+    assert marker_node(m,1) is .Some && marker_node(m,2) is .None
+}
+
+// The click consumes the displayed snapshot. tree_act resolves its exact
+// node again, checks focus and reports the observed result after one press.
+fn marker_verb(n:TreeNode)->str {
+    if n.state=="disabled" || tree_sensitive(n.label) || ax_protected(n.label,"") {return ""}
+    for verb in ["press","select","toggle"] {
+        if tree_has(n,verb) {return verb.clone()}
+    }
+    ""
+}
+fn marker_click(mut m:Markers,dest:MacState,number:u64)->str needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    markers_tick(mut m,dest)
+    let .Some(node)=marker_node(m,number) else {return "Blocked · Number is not displayed"}
+    let verb=marker_verb(node)
+    if verb.is_empty() {return "Blocked · This control does not support clicking"}
+    let view=m.view.clone()
+    hide_numbers(mut m)
+    tree_act(dest,view,verb,node.id)
+}
+struct MarkerRequest { op:str="", label:str="", number:u64=0 }
+fn marker_request(text:str)->MarkerRequest {
+    let op=marker_command(text)
+    if !op.is_empty() {return MarkerRequest{op}}
+    let key=phrase_key(text)
+    for lead in ["click number","press number","לחץ על מספר","תלחץ על מספר","לחץ מספר","highlight","הדגש","תדגיש"] {
+        if key!=lead && !key.starts_with("$lead ") {continue}
+        let arg=key[lead.len..key.len].trim()
+        let bad=MarkerRequest{op:"invalid"}
+        if !ax_plain(arg,96) {return bad}
+        if lead=="highlight" || lead=="הדגש" || lead=="תדגיש" {return MarkerRequest{op:"highlight",label:arg}}
+        let number=std.text.parse_u64(arg) ?? return bad
+        if number==0 || number>=170 || arg!="$number" {return bad}
+        return MarkerRequest{op:"click",number}
+    }
+    MarkerRequest{}
+}
+fn marker_route(mut s:Session,text:str)->bool needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    let req=marker_request(text)
+    if req.op.is_empty() {
+        if s.markers.overlay is .Some {hide_numbers(mut s.markers)}
+        return false
+    }
+    if req.op=="hide_numbers" {
+        hide_numbers(mut s.markers)
+        s.notice="Annotations cleared"
+        log(mut s,5,"Annotations",s.notice.clone(),0)
+        return true
+    }
+    if s.binding.target!="Mac" || active(s.job) || access_wait(s) || s.game.active || s.show.busy || s.stack.len()>0 {
+        hide_numbers(mut s.markers)
+        s.notice="Use annotations with an idle Mac target"
+        s.tick+=1
+        return true
+    }
+    s.examples=0
+    s.run+=1
+    let start=now()
+    let result=match req.op {
+        "show_numbers"=>show_numbers(mut s.markers,s.dest),
+        "highlight"=>marker_show(mut s.markers,s.dest,req.label),
+        "click"=>marker_click(mut s.markers,s.dest,req.number),
+        _=>"Blocked · Specify a displayed number or an exact control label"
+    }
+    let ok= !result.starts_with("Blocked") && !result.starts_with("Unconfirmed")
+    let status=if ok {"Complete"} else {"Stopped"}
+    s.job=Agenda{status:status.clone(),origin:"Local",target:"Mac"}
+    s.notice=result.clone()
+    log(mut s,3,"Annotations",if ok {"OK"} else {"Blocked · Annotation unavailable"},now()-start)
+    log(mut s,if ok {5} else {2},status,result,now()-start)
+    true
+}
+
+test "marker clicks never infer a number or override a protected or non-clickable control" {
+    assert marker_request("Click number 17.").number==17
+    assert marker_request("לחץ על מספר 6").number==6
+    assert marker_request("Clear annotations").op=="hide_numbers"
+    assert marker_request("Highlight Next").label=="next"
+    for malformed in ["click number","click number -1","click number 3 and 4","click number 00","click number 200"] {
+        assert marker_request(malformed).op=="invalid"
+    }
+    assert marker_verb(TreeNode{label:"Next",verbs:"press"})=="press"
+    assert marker_verb(TreeNode{label:"Send",verbs:"press"}).is_empty()
+    assert marker_verb(TreeNode{label:"Scale",verbs:"increment decrement"}).is_empty()
+    assert marker_verb(TreeNode{label:"Next",verbs:"press",state:"disabled"}).is_empty()
+}
+test "control highlight requires one exact match in the visible window" {
+    let view=TreeView{pid:8,front:8,window:"w10",nodes:[
+        TreeNode{role:"AXButton",label:"Next",x:120,y:180,w:80,h:30}
+    ]}
+    let r=Rect{x:100.0,y:100.0,w:800.0,h:600.0}
+    let .Some(bounds)=marker_highlight(view,r,"next") else {assert false;return}
+    assert bounds.x==20.0 && bounds.y==490.0
+    assert marker_highlight(view,r,"nex") is .None
+    view.nodes.push(view.nodes[0].clone())
+    assert marker_highlight(view,r,"next") is .None
+}

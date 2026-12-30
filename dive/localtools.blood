@@ -1,0 +1,217 @@
+namespace dive
+
+// User commands only. Never expose these operations to a proposal, a
+// screenshot, a clipboard item, the automatic reviewer or the planner.
+struct LocalRequest { op:str="", arg:str="" }
+fn local_request(raw:str)->LocalRequest {
+    let text=raw.trim()
+    let key=std.text.ascii_lower_str(text)
+    if !tabs_request(text).op.is_empty() {return LocalRequest{op:"tabs",arg:text.clone()}}
+    if !windows_request(text).op.is_empty() {return LocalRequest{op:"windows",arg:text.clone()}}
+    if phrase_key(key)=="read clipboard" || phrase_key(key)=="קרא את הלוח" {return LocalRequest{op:"clip"}}
+    for prefix in ["copy to clipboard ","העתק ללוח ","copy file to clipboard "] {
+        if key.starts_with(prefix) {
+            return LocalRequest{op:if prefix.starts_with("copy file") {"clipfile"} else {"copy"},arg:text[prefix.len..text.len].trim()}
+        }
+    }
+    for prefix in ["remember","save memory","זכור","תזכור","read memory","recall","קרא זיכרון","search memory","חפש בזיכרון","read file","קרא קובץ","list files in","הצג קבצים בתיקייה"] {
+        if key!=prefix && !key.starts_with("$prefix ") {continue}
+        let op=match prefix {
+            "remember"|"save memory"|"זכור"|"תזכור"=>"save",
+            "read memory"|"recall"|"קרא זיכרון"=>"read",
+            "search memory"|"חפש בזיכרון"=>"search",
+            "read file"|"קרא קובץ"=>"file",
+            _=>"list"
+        }
+        return LocalRequest{op,arg:text[prefix.len..text.len].trim()}
+    }
+    LocalRequest{}
+}
+fn local_leaf(name:str)->bool {
+    if !ax_plain(name,180) || name.trim()!=name || name.starts_with(".") || name.ends_with(".") {return false}
+    for mark in ["/","\\",":","\u{200b}","\u{202d}","\u{2066}","\u{2067}","\u{2068}","\u{2069}"] {
+        if name.contains(mark) {return false}
+    }
+    true
+}
+fn local_document(home:str,arg:str,folder:bool)->str needs {std.sys.Fs} {
+    if !home.starts_with("/") || arg.len>800 {return ""}
+    let path=arg.trim()
+    if path.starts_with("~/") {path=path[2..path.len].clone()}
+    if path.starts_with("$home/") {path=path[home.len+1..path.len].clone()}
+    let parts=path.split("/")
+    if parts.len()==0 || parts.len()>12 {return ""}
+    if parts[0]!="Downloads" && parts[0]!="Documents" && parts[0]!="Desktop" {return ""}
+    let full=home.clone()
+    for i in 0..parts.len() {
+        let name=parts[i]
+        if !local_leaf(name) || std.text.ascii_lower_str(name).ends_with(".app") {return ""}
+        full.push("/$name")
+        let st=std.sys.Fs.lstat(full) ?? return ""
+        if folder || i+1<parts.len() {
+            if st.kind!=.Dir {return ""}
+        } else {
+            let low=std.text.ascii_lower_str(name)
+            if st.kind!=.File || st.nlink!=1 || !(low.ends_with(".txt") || low.ends_with(".md") || low.ends_with(".csv")) {return ""}
+        }
+    }
+    full
+}
+fn local_read(path:str,private_note:bool)->str needs {std.sys.Fs} {
+    let before=std.sys.Fs.lstat(path) ?? return ""
+    if before.kind!=.File || before.nlink!=1 || (private_note && (before.mode & 63)!=0) {return ""}
+    let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow) ?? return ""
+    defer {let _=std.sys.Fs.close(move fd) ?? ()}
+    let st=std.sys.Fs.stat_fd(fd) ?? return ""
+    if st.kind!=.File || st.inode!=before.inode || st.nlink!=1 || (private_note && (st.mode & 63)!=0) {return ""}
+    let bytes=std.sys.Fs.read_regular_bounded_fd(fd,if private_note {1024u64} else {65536u64}) ?? return ""
+    let text=bytes.to_str() ?? return ""
+    if text.contains("\0") {return ""}
+    text.clone()
+}
+fn local_files(home:str,r:LocalRequest)->str needs {std.sys.Fs} {
+    let folder=r.op=="list"
+    let path=local_document(home,r.arg,folder)
+    if path.is_empty() {return "Use a visible path inside Documents, Downloads or Desktop."}
+    if !folder {
+        let value=local_read(path,false)
+        if value.is_empty() {return "No readable UTF-8 text. Limit 64 KiB."}
+        return receipt_excerpt(value,800)
+    }
+    let names=std.sys.Fs.list(path) ?? return "Cannot list that folder."
+    let text=""
+    let n=0u64
+    for item in names {
+        if !local_leaf(item.name) {continue}
+        if n>=12 || text.len+item.name.len>720 {text.push("…");break}
+        text.push("${item.name}\n")
+        n+=1
+    }
+    if n==0 {"No visible names."} else {text}
+}
+
+fn local_notes(root:str,r:LocalRequest)->str needs {std.sys.Fs} {
+    if !root.starts_with("/") || !(private_dir(root) ?? false) {return "Private memory unavailable."}
+    if r.op=="save" {
+        let split=r.arg.find(":") ?? return "Use Remember title: text"
+        let name=r.arg[0..split].trim()
+        let body=r.arg[split+1..r.arg.len].trim()
+        if !local_leaf(name) || name.len>80 || !ax_plain(body,1024) {return "Use a short title and one line up to 1024 bytes."}
+        let all=std.sys.Fs.list(root) ?? return "Cannot access local memory."
+        if all.len()>=128 {return "Local memory has reached 128 notes."}
+        let key="$root/$name.txt"
+        if (new_private(key,body) ?? 0)==0 {return "Could not save. Choose a new title."}
+        if local_read(key,true)!=body {return "Could not verify the saved note."}
+        return "Saved locally · $name"
+    }
+    if r.op=="read" {
+        if !local_leaf(r.arg) || r.arg.len>80 {return "Use Recall followed by a note title."}
+        let text=local_read("$root/${r.arg}.txt",true)
+        if text.is_empty() {return "No matching private note."}
+        return text
+    }
+    if r.op!="search" || !ax_plain(r.arg,120) {return "Use Search memory followed by a word."}
+    let term=std.text.ascii_lower_str(r.arg)
+    let all=std.sys.Fs.list(root) ?? return "Cannot access local memory."
+    if all.len()>128 {return "Too many files in the memory folder."}
+    let text=""
+    let n=0u64
+    for item in all {
+        let leaf=item.name
+        if !leaf.ends_with(".txt") || leaf.len<=4 || leaf.len>84 || !local_leaf(leaf) {continue}
+        let value=local_read("$root/$leaf",true)
+        if value.is_empty() {continue}
+        let name=leaf[0..leaf.len-4].clone()
+        if std.text.ascii_lower_str(name).contains(term) || std.text.ascii_lower_str(value).contains(term) {
+            if n>=8 {text.push("…");break}
+            text.push("$name\n")
+            n+=1
+        }
+    }
+    if n==0 {"No matching private note."} else {text}
+}
+
+fn local_tools(mut s:Session,text:str)->bool needs {Desk,Mac,UI,IO,std.sys.Clock,std.sys.Fs} {
+    let at=now()
+    let r=local_request(text)
+    if r.op.is_empty() {return false}
+    if active(s.job) || access_wait(s) || s.game.active || s.show.busy || s.stack.len()>0 {
+        s.notice="Finish or cancel the active task first"
+        s.tick+=1
+        return true
+    }
+    s.examples=0
+    let home=unpack(IO.home())
+    let store="$home/Library/Application Support/BUA Dive Memory"
+    let personal=r.op=="file" || r.op=="list"
+    s.run+=1
+    s.job=Agenda{status:"Complete",origin:"Local",target:"Mac"}
+    s.notice=if r.op=="tabs" {"Tabs"} else if r.op=="windows" {"Windows"} else if r.op=="clip" || r.op=="clipfile" || r.op=="copy" {"Clipboard"} else if personal {"Local files"} else {"Local memory"}
+    s.local_result=if home.is_empty() {"No home directory available."}
+        else if r.op=="tabs" {tabs_command(r.arg)}
+        else if r.op=="windows" {windows_command(r.arg)}
+        else if r.op=="clip" {clip_read() ?? "Plain text unavailable"}
+        else if r.op=="copy" {clip_text(r.arg)}
+        else if r.op=="clipfile" {clip_file(home,r.arg)}
+        else if personal {local_files(home,r)}
+        else if !plain_location(store) {"Private memory unavailable."}
+        else {local_notes(store,r)}
+    if r.op=="tabs" || r.op=="windows" {
+        let event=if r.op=="tabs" {"Tabs"} else {"Windows"}
+        let blocked=s.local_result.starts_with("Blocked") || s.local_result.starts_with("Unconfirmed")
+        let result=if blocked {"Blocked · Local operation unavailable"} else {"OK"}
+        log(mut s,3,event,result,now()-at)
+        if blocked {
+            s.job.status="Stopped"
+            log(mut s,5,"Stopped",result,now()-at)
+            return true
+        }
+    }
+    log(mut s,5,"Complete",s.notice.clone(),now()-at)
+    true
+}
+
+test "local note operators have no model route or overwrite and preserve Hebrew content" {
+    provide {std.sys.Host,std.os.Libc} {
+        let base=std.os.temp_dir("/tmp","dive-notes")?
+        defer {let _=std.os.remove_all(base) ?? ()}
+        let root="$base/memory"
+        assert local_request("might remember a thing").op==""
+        assert local_request("save memory").op=="save"
+        for verb in ["memory_save","memory_search","memory_read","read_file"] {assert !desktop(action(verb,"data"))}
+        let save=local_request("זכור מסלול: לרדת בתחנה הבאה")
+        assert local_notes(root,save).starts_with("Saved locally")
+        assert !local_notes(root,local_request("Remember מסלול: overwritten")).starts_with("Saved locally")
+        assert local_notes(root,local_request("Recall מסלול"))=="לרדת בתחנה הבאה"
+        assert local_notes(root,local_request("Search memory בתחנה"))=="מסלול\n"
+        assert !local_notes(root,local_request("Remember ../outside: secret")).starts_with("Saved locally")
+        assert (std.sys.Fs.lstat("$root/מסלול.txt")?.mode & 63)==0
+    }
+}
+
+test "local documents constrain roots, segments, size, type and directory results" {
+    provide {std.sys.Host,std.os.Libc} {
+        let home=std.os.temp_dir("/tmp","dive-user-files")?
+        defer {let _=std.os.remove_all(home) ?? ()}
+        std.sys.Fs.create_dir("$home/Documents")?
+        assert new_private("$home/Documents/Agenda.md","hello")? > 0
+        assert new_private("$home/Documents/.private.md","secret")? > 0
+        assert new_private("$home/Documents/data.bin","secret")? > 0
+        assert local_files(home,local_request("read file ~/Documents/Agenda.md"))=="hello"
+        assert local_files(home,local_request("קרא קובץ $home/Documents/Agenda.md"))=="hello"
+        std.os.symlink("$home/Documents/Agenda.md","$home/Documents/alias.md")?
+        std.os.symlink("$home/Documents","$home/Desktop")?
+        assert local_document(home,"Desktop/Agenda.md",false)==""
+        assert local_document(home,"Documents/alias.md",false)==""
+        assert local_read("$home/Documents/alias.md",false)==""
+        let large=""
+        for i in 0..4097u64 {large.push("0123456789abcdef")}
+        assert new_private("$home/Documents/large.txt",large)? > 0
+        assert local_read("$home/Documents/large.txt",false)==""
+        let names=local_files(home,local_request("list files in Documents"))
+        assert names.contains("Agenda.md") && !names.contains("private")
+        for path in ["Documents/../Documents/Agenda.md","Documents/.private.md","Documents/data.bin","/etc/passwd","Library/info.txt","Documents//Agenda.md"] {
+            assert local_document(home,path,false)==""
+        }
+    }
+}

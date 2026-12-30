@@ -7,6 +7,7 @@ const PILOT_CHESS:str="https://www.chess.com/play/computer/Martin-BOT"
 const PILOT_KRILLION:str="https://sammypars.github.io/Krillion/"
 const PILOT_ELEMENT:str="element-6066-11e4-a52e-4f735466cecf"
 struct Pilot {
+    headless:bool=false
     port:u64=0
     binary:str=""
     sid:str=""
@@ -50,8 +51,10 @@ fn pilot_command(p:Pilot,op:str,arg:str,answer:str) -> Option<PilotCommand> {
         }
         // ChromeDriver creates a guest directory. Quit cleans up ordinary runs.
         // A deliberately detached result window can outlive the local driver.
-        let flags="[\"--guest\",\"--no-first-run\",\"--no-default-browser-check\",\"--disable-sync\",\"--lang=en-US\",\"--window-size=1080,820\",\"--window-position=28,64\"]"
-        let body="{\"capabilities\":{\"alwaysMatch\":{\"browserName\":\"chrome\",\"pageLoadStrategy\":\"eager\",\"timeouts\":{\"implicit\":0,\"pageLoad\":18000,\"script\":0},\"goog:chromeOptions\":{${binary}\"detach\":true,\"args\":$flags}}}}"
+        let mode=if p.headless {"\"--headless=new\",\"--mute-audio\","} else {""}
+        let detached=if p.headless {"false"} else {"true"}
+        let flags="[${mode}\"--guest\",\"--no-first-run\",\"--no-default-browser-check\",\"--disable-sync\",\"--lang=en-US\",\"--window-size=1080,820\",\"--window-position=28,64\"]"
+        let body="{\"capabilities\":{\"alwaysMatch\":{\"browserName\":\"chrome\",\"pageLoadStrategy\":\"eager\",\"timeouts\":{\"implicit\":0,\"pageLoad\":18000,\"script\":0},\"goog:chromeOptions\":{${binary}\"detach\":$detached,\"args\":$flags}}}}"
         return .Some(PilotCommand {path:"/session",verb:"POST",body})
     }
     if !pilot_id(p.sid) { return .None }
@@ -316,4 +319,10 @@ test "W3C responses normalize board classes and isolate the guest session" {
 test "W3C button diagnostics keep only the displayed control attributes" {
     let sample="<div><input value=\"ignore\"><button class=\"ok\" aria-label=\"Play\" data-id=\"ignore\">ignore</button><button title=\"Next\" label=\"Go\"></button></div>"
     assert pilot_buttons(sample)=="class=\"ok\" aria-label=\"Play\"\nlabel=\"Go\" title=\"Next\"\n"
+}
+
+test "headless runs use a separate muted guest without detaching" {
+    let .Some(req)=pilot_command(Pilot{port:50123,headless:true},"session","","") else {assert false;return}
+    assert decoded(req.body).is_object() && req.body.contains("--headless=new")
+    assert req.body.contains("--guest") && req.body.contains("--mute-audio") && req.body.contains("\"detach\":false")
 }
