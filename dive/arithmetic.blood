@@ -1,0 +1,139 @@
+namespace dive
+
+// Keep calculator input inside the same window. Resolve native buttons once
+// and read the actual display before reporting a result.
+struct CalcPanel {
+    keys:Obj
+    names:Vec<str>=[], buttons:Vec<Obj>=[], display:Option<Obj> = .None
+    seen:u64=0
+}
+fn calc_panel(mut panel:CalcPanel,item:Obj,depth:u64) needs {Desk,Mac,UI} {
+    if depth>8 || panel.seen>=128 {return}
+    panel.seen+=1
+    let ptr=0u64
+    if Desk.batch(item,panel.keys,0,mut ptr)!=0 || ptr==0 {return}
+    let info=Obj{raw:ptr}
+    defer Desk.release(info)
+    if Desk.count(info)!=4 {return}
+    let role=ax_meta(info,0)
+    if role=="AXButton" {
+        let name=ax_meta(info,1)
+        let desc=ax_meta(info,2)
+        if desc=="clear" || desc=="all clear" || name=="AC" || name=="C" || name=="all clear" {name="clear"}
+        if !name.is_empty() {
+            panel.names.push(name.clone())
+            panel.buttons.push(UI.hold(item))
+        }
+        return
+    }
+    if role=="AXStaticText" && ax_meta(info,2)=="main display" && panel.display is .None {
+        panel.display=.Some(UI.hold(item))
+        return
+    }
+    let items=Desk.at(info,3)
+    if Desk.typeOf(items)!=Desk.arrayId() {return}
+    for i in 0..Desk.count(items) {calc_panel(mut panel,Desk.at(items,i),depth+1)}
+}
+fn calc_symbol(c:str)->str {
+    match c {"*"=>"×","/"=>"÷","-"=>"−",_=>c.clone()}
+}
+fn arithmetic(text:str)->str {
+    let s=std.text.ascii_lower_str(text.trim()).replace(" כפול ","*").replace(" חלקי ","/").replace(" ועוד ","+").replace(" פחות ","-")
+        .replace(" times ","*").replace(" multiplied by ","*").replace(" divided by ","/").replace(" plus ","+").replace(" minus ","-")
+        .replace("×","*").replace("÷","/").replace("−","-").replace("x","*")
+    if s.ends_with("=") {s=s[0..s.len-1].trim()}
+    if s.len>60 {return ""}
+    let output=""
+    let digits=0u64
+    let gap=false
+    let dot=false
+    let ops=0u64
+    for i in 0..s.len {
+        let c=s.byte(i)
+        if c==32 {gap=digits!=0;continue}
+        if c>=128 {return ""}
+        let part=s[i..i+1].clone()
+        if c>=48 && c<=57 {
+            if gap || digits>=12 {return ""}
+            digits+=1
+        } else if c==46 && !gap && !dot && digits>0 {
+            dot=true
+        } else if "+-*/".contains(part) && digits>0 && !output.ends_with(".") {
+            ops+=1
+            gap=false
+            digits=0
+            dot=false
+        } else {return ""}
+        output.push(part)
+    }
+    if ops==0 || digits==0 || output.ends_with(".") || output.len>24 {return ""}
+    output
+}
+fn calculator(dest:MacState,expr:str)->str needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    if dest.name!="Calculator" || expr.is_empty() || arithmetic(expr)!=expr {return "Blocked · Invalid calculator input"}
+    let root=Desk.application(dest.pid)
+    defer Desk.release(root)
+    let _=Desk.limit(root,0.05)
+    let .Some(win)=attr(root,"AXFocusedWindow") else {return "Pending · Waiting for Calculator"}
+    defer Desk.release(win)
+    let keys=Mac.auto(UI.create(IO.array()))
+    for name in ["AXRole","AXTitle","AXDescription","AXChildren"] {IO.append(keys,ns(name))}
+    let panel=CalcPanel{keys}
+    calc_panel(mut panel,win,0)
+    defer {
+        for j in 0..panel.buttons.len() {Desk.release(panel.buttons[j])}
+        if panel.display is .Some(item) {Desk.release(item)}
+    }
+    let .Some(display)=panel.display else {return "Pending · Waiting for display"}
+    let symbols:Vec<str>=["clear"]
+    for i in 0..expr.len {symbols.push(calc_symbol(expr[i..i+1].clone()))}
+    symbols.push("=")
+    let sequence:Vec<u64>=[]
+    for label in symbols {
+        let matches=0u64
+        for i in 0..panel.names.len() {
+            if panel.names[i]==label {sequence.push(i);matches+=1}
+        }
+        if matches!=1 {return "Pending · Waiting for calculator buttons"}
+    }
+    for i in sequence {
+        if !ax_same(root,"AXFocusedWindow",win) || Desk.press(panel.buttons[i],ns("AXPress"))!=0 {
+            return "Blocked · Calculator input unconfirmed"
+        }
+    }
+    let previous=""
+    for i in 0..10u64 {
+        std.sys.Clock.sleep(std.time.millis(12))
+        let answer=ax_value(display) ?? ""
+        if numeric_display(answer) && answer==previous && ax_same(root,"AXFocusedWindow",win) {
+            return "Calculator · $expr = $answer"
+        }
+        previous=answer.clone()
+    }
+    "Blocked · Check calculator display"
+}
+
+test "arithmetic requires complete operands and excludes other input" {
+    assert arithmetic("37 כפול 19")=="37*19"
+    assert arithmetic("18 / 2 + 3.5")=="18/2+3.5"
+    assert arithmetic("14 times 9=")=="14*9"
+    for text in ["1 5+7","1+.","37","23-","*5","3+4; send","2+5\nexit","1..2*7"] {assert arithmetic(text)==""}
+}
+
+fn numeric_display(answer:str)->bool {
+    if answer.is_empty() || answer.len>100 {return false}
+    let plain=answer.replace("−","-").replace(" ","").replace(" ","")
+    let digit=false
+    for i in 0..plain.len {
+        let c=plain.byte(i)
+        if c>=48 && c<=57 {digit=true;continue}
+        if !(c==45 && i==0) && c!=44 && c!=46 && c!=32 {return false}
+    }
+    digit
+}
+test "a calculator error or unfinished expression is not a numeric receipt" {
+    assert numeric_display("−1,234.5")
+    assert !numeric_display("Error")
+    assert !numeric_display("3+4")
+    assert !numeric_display("42-7")
+}

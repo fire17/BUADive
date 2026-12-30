@@ -1,8 +1,9 @@
 namespace dive
 
-// Text, key and button writes require review. No arbitrary paths, interpreter
-// or pasteboard reads. Input is bound to a running application's PID.
+// Bind input to a verified process. The session checks each tool's review
+// policy before dispatch. No arbitrary paths, interpreter or clipboard reads.
 extern service Desk {
+    fn flags(event:Obj,bits:u64) = "CGEventSetFlags"
     @objc("fileURLWithPath:") fn fileURL(o:Obj,p:Obj)->Obj
     @objc("path") fn urlPath(o:Obj)->Option<Obj>
     @objc("bundleURL") fn bundleLocation(o:Obj)->Option<Obj>
@@ -11,6 +12,8 @@ extern service Desk {
     fn batch(item:Obj,keys:Obj,opts:u32,mut values:u64) -> i32 = "AXUIElementCopyMultipleAttributeValues"
     fn set(item:Obj,key:Obj,value:Obj) -> i32 = "AXUIElementSetAttributeValue"
     fn equal(a:Obj,b:Obj) -> bool = "CFEqual"
+    fn numberId() -> u64 = "CFNumberGetTypeID"
+    @objc("boolValue") fn numberBool(o:Obj) -> bool
     fn boolId() -> u64 = "CFBooleanGetTypeID"
     fn boolean(item:Obj) -> bool = "CFBooleanGetValue"
     @objc_class("NSNumber") fn numbers() -> Obj
@@ -31,6 +34,7 @@ extern service Desk {
     @objc("openURL:") fn openURL(o: Obj, url: Obj) -> bool
     @objc("openFile:") fn openFile(o: Obj, path: Obj) -> bool
     @objc("URLForApplicationWithBundleIdentifier:") fn appURL(o: Obj, identifier: Obj) -> Option<Obj>
+    @objc("URLForApplicationToOpenURL:") fn urlHandler(o:Obj,url:Obj) -> Option<Obj>
     @objc_class("NSBundle") fn bundles() -> Obj
     @objc("bundleWithURL:") fn bundle(o: Obj, url: Obj) -> Option<Obj>
     @objc("bundleIdentifier") fn identifier(o: Obj) -> Option<Obj>
@@ -63,11 +67,16 @@ fn running(name: str) -> Option<Obj> needs { Desk, Mac } {
     let expected=native_bundle(name)
     if expected.is_empty() { return match_installed(name) }
     let apps = Desk.apps(workspace())
+    let found:Option<Obj> = .None
     for i in 0..Desk.count(apps) {
         let app = Desk.at(apps,i)
-        if Desk.policy(app) == 0 && Desk.identifier(app) is .Some(id) && unpack(id)==expected { return .Some(app) }
+        if Desk.policy(app) == 0 && Desk.identifier(app) is .Some(id) && unpack(id)==expected {
+            // Multiple instances of the same browser can own unrelated windows.
+            if Desk.pid(app)<=0 || found is .Some { return .None }
+            found=.Some(app)
+        }
     }
-    .None
+    found
 }
 fn list_apps() -> str needs { Desk, Mac } {
     let apps = Desk.apps(workspace())
@@ -115,13 +124,42 @@ fn scan(mut s: Scan, item: Obj, query: str, depth: u64) needs { Desk, Mac, UI, s
         scan(mut s,Desk.at(kids,i),query,depth+1)
     }
 }
-struct MacState { name: str = "", pid: i32 = 0, deadline:u64=0 }
+struct MacState { name: str = "", pid: i32 = 0, deadline:u64=0, opening:bool=false, previous_title:str="", fresh_title:str="" }
+fn bind_launch(mut dest:MacState,name:str,activate:bool) -> str needs {Desk,Mac,std.sys.Clock} {
+    dest=MacState {name:name.clone()}
+    if running(name) is .Some(app) {
+        if activate { let _=Desk.focus(app,0) }
+        dest.pid=Desk.pid(app)
+        return "Observed $name · PID ${dest.pid}"
+    }
+    dest.deadline=now()+7000000
+    "Launch accepted · waiting for $name"
+}
+fn handler_id(url:Obj) -> str needs {Desk,Mac} {
+    let .Some(location)=Desk.urlHandler(workspace(),url) else {return ""}
+    let .Some(bundle)=Desk.bundle(Desk.bundles(),location) else {return ""}
+    let .Some(identifier)=Desk.identifier(bundle) else {return ""}
+    unpack(identifier)
+}
+fn browser_for(url:Obj) -> str needs {Desk,Mac} {
+    let id=handler_id(url)
+    if id.is_empty() {return ""}
+    for name in ["Safari","Google Chrome","Firefox","Dia"] {
+        if native_bundle(name)==id {return name.clone()}
+    }
+    ""
+}
 fn os_action(mut dest: MacState, a: Action) -> str needs { Desk, Mac, UI, IO, std.sys.Clock } {
     // A switch always invalidates the previous PID, even if the new request fails.
-    if a.tool=="open_app" || a.tool=="open_url" || a.tool=="open_folder" || a.tool=="search" {
+    if a.tool=="open_app" || a.tool=="open_url" || a.tool=="open_installed" || a.tool=="open_folder" || a.tool=="search" {
         dest=MacState {}
     }
     if !desktop(a) { return "Blocked · invalid tool" }
+    if a.tool=="open_installed" {
+        let result=discover_open(mut dest,"open ${a.arg}")
+        if result.is_empty() {return "Blocked · Named application not installed"}
+        return result
+    }
     if a.tool.starts_with("ui_") { return ax_action(dest,a) }
     if a.tool == "list_apps" { return list_apps() }
     if a.tool == "list_files" {
@@ -148,18 +186,13 @@ fn os_action(mut dest: MacState, a: Action) -> str needs { Desk, Mac, UI, IO, st
         let .Some(id)=Desk.identifier(bundle) else { return "Blocked · missing application identifier" }
         if unpack(id)!=expected { return "Blocked · wrong application for $name" }
         if !Desk.openURL(workspace(),url) { return "Blocked · cannot open $name" }
-        dest.name = name.clone()
-        if running(name) is .Some(app) {
-            let _=Desk.focus(app,0)
-            dest.pid = Desk.pid(app)
-            return "Observed $name · PID ${dest.pid}"
-        }
-        dest.deadline=now()+7000000
-        return "Launch accepted · waiting for $name"
+        return bind_launch(mut dest,name,true)
     }
     if a.tool == "open_folder" {
-        if Desk.openFile(workspace(),ns("${unpack(IO.home())}/Downloads")) { return "Finder accepted Downloads" }
-        return "Blocked · Downloads unavailable"
+        let url=Desk.fileURL(Desk.urls(),ns("${unpack(IO.home())}/Downloads"))
+        if handler_id(url)!=native_bundle("Finder") {return "Blocked · Cannot verify Finder"}
+        if !Desk.openURL(workspace(),url) {return "Blocked · Downloads unavailable"}
+        return bind_launch(mut dest,"Finder",false)
     }
     if a.tool == "open_url" || a.tool == "search" {
         let address = a.arg.clone()
@@ -167,18 +200,28 @@ fn os_action(mut dest: MacState, a: Action) -> str needs { Desk, Mac, UI, IO, st
             let .Some(query) = Desk.encode(ns(a.arg),Desk.letters(Desk.chars())) else { return "Blocked · invalid query" }
             address = "https://www.google.com/search?q=${unpack(query)}"
         }
-        if Desk.url(Desk.urls(),ns(address)) is .Some(url) && Desk.openURL(workspace(),url) { return "URL accepted by macOS" }
-        return "Blocked · rejected URL"
+        let .Some(url)=Desk.url(Desk.urls(),ns(address)) else { return "Blocked · rejected URL" }
+        let browser=browser_for(url)
+        if browser.is_empty() { return "Blocked · Cannot verify the default browser" }
+        if !Desk.openURL(workspace(),url) { return "Blocked · rejected URL" }
+        if browser_for(url)!=browser { return "Blocked · Browser target changed" }
+        return bind_launch(mut dest,browser,false)
     }
     if !Desk.trusted() { return MAC_BLOCK }
     let .Some(app) = running(dest.name) else { return "Blocked · use open <app> first" }
     if dest.pid == 0 || Desk.pid(app) != dest.pid { return "Blocked · target changed, reopen it" }
+    if a.tool=="type_text" {return editor_type(dest,a.arg)}
+    if a.tool=="new_document" {return editor_new(mut dest)}
+    if a.tool=="calculate" {return calculator(dest,a.arg)}
     let pid = dest.pid
     if a.tool == "inspect_ui" || a.tool == "click" {
         let root = Desk.application(pid)
         defer Desk.release(root)
         let _ = Desk.limit(root,0.05)
-        let .Some(win) = attr(root,"AXFocusedWindow") else { return "Blocked · no focused window" }
+        let .Some(win) = attr(root,"AXFocusedWindow") else {
+            if a.tool=="inspect_ui" {return "Pending · Waiting for a focused window"}
+            return "Blocked · no focused window"
+        }
         defer Desk.release(win)
         let s = Scan {cutoff:std.sys.Clock.now()+160000000}
         scan(mut s,win,a.arg,0)
@@ -195,21 +238,12 @@ fn os_action(mut dest: MacState, a: Action) -> str needs { Desk, Mac, UI, IO, st
         Desk.post(pid,wheel)
         return "Scroll posted to ${dest.name}"
     }
-    if a.tool != "key" && a.tool != "type_text" { return "Blocked · no handler" }
-    let code: u16 = if a.tool == "type_text" { 0 } else if a.arg == "tab" { 48 } else { 36 }
+    if a.tool != "key" { return "Blocked · no handler" }
+    let code: u16 = if a.arg == "tab" { 48 } else { 36 }
     let .Some(down) = Desk.key(0,code,true) else { return "Blocked · key unavailable" }
     defer Desk.release(down)
     let .Some(up) = Desk.key(0,code,false) else { return "Blocked · key unavailable" }
     defer Desk.release(up)
-    if a.tool == "type_text" {
-        let text = ns(a.arg)
-        let n = Desk.length(text)
-        if n > 256 { return "Blocked · maximum 256 characters" }
-        let chars: [u16;256] = [0;256]
-        Desk.getChars(text,mut chars,Span {start:0,length:n})
-        Desk.unicode(down,n,chars)
-        Desk.unicode(up,n,chars)
-    }
     Desk.post(pid,down)
     Desk.post(pid,up)
     "Input posted to ${dest.name} · PID $pid"

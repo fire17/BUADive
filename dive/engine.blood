@@ -81,8 +81,10 @@ fn desktop(a: Action) -> bool {
         "open_url" => a.arg.starts_with("https://") && a.arg.len > 8 && !a.arg.contains(" ") && !a.arg.contains("@"),
         "open_folder" | "list_files" => a.arg == "Downloads",
         "type_text" | "click" => a.arg.len > 0,
-        "ui_map" => a.arg.is_empty(),
-        "ui_search" | "ui_focus" | "ui_select" | "ui_press" => ax_plain(a.arg,200) && !a.arg.trim().is_empty(),
+        "open_installed" => installed_guard(a.arg,"") && discover_target("open ${a.arg}")==a.arg,
+        "calculate" => !a.arg.is_empty() && arithmetic(a.arg)==a.arg,
+        "new_document" | "ui_map" => a.arg.is_empty(),
+        "ui_tab" | "ui_search" | "ui_focus" | "ui_select" | "ui_press" => ax_plain(a.arg,200) && !a.arg.trim().is_empty(),
         "scroll" | "wait" | "key" | "done" | "list_apps" | "inspect_ui" | "search" => studio(a),
         _ => false
     }

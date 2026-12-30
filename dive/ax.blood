@@ -10,6 +10,7 @@ struct AxControl { role:str, id:str, label:str }
 struct AxPick { item:Option<Obj> = .None, hits:u64=0, role:str="", name:str="" }
 struct AxQuery {
     tool:str, query:str, whatsapp:bool, keys:Obj, until:u64
+    choices_seen:u64=0, tab_names:u64=0
     listed:bool=false, named:bool=false
     count:u64=0, partial:bool=false, matches:Vec<str> = [], controls:Vec<AxControl> = [], size:u64=0
     choice:AxPick=AxPick {}, header:AxPick=AxPick {}, selected:AxPick=AxPick {}
@@ -175,7 +176,16 @@ fn ax_inspect(mut s:AxQuery,item:Obj,role:str,sub:str,id:str) needs {Desk,Mac,UI
         }
     }
 }
-fn ax_walk(mut s:AxQuery,item:Obj,depth:u64,list:bool) needs {Desk,Mac,UI,std.sys.Clock} {
+fn tab_label(item:Obj) -> str needs {Desk,Mac} {
+    let title=ax_accessible(item,false)
+    if !title.is_empty() {return title.clone()}
+    if attr(item,"AXTitleUIElement") is .Some(caption) {
+        defer Desk.release(caption)
+        if ax_text(caption,"AXRole")=="AXStaticText" {return ax_clean(ax_text(caption,"AXValue"))}
+    }
+    ""
+}
+fn ax_walk(mut s:AxQuery,item:Obj,depth:u64,list:bool,toolbar:bool) needs {Desk,Mac,UI,std.sys.Clock} {
     if s.partial { return }
     if s.count>=480 || depth>20 || now()>s.until { s.partial=true;return }
     s.count+=1
@@ -190,6 +200,30 @@ fn ax_walk(mut s:AxQuery,item:Obj,depth:u64,list:bool) needs {Desk,Mac,UI,std.sy
     if sub=="AXSecureTextField" || ax_hidden(id) || ax_flag(info,3,false) || !ax_flag(info,4,true) { return }
     let enabled=ax_flag(info,5,true)
     let selected=ax_flag(info,6,false)
+    let inbar=toolbar || role=="AXToolbar" || role=="AXTabGroup" || (role=="AXRadioGroup" && depth==1)
+    if s.tool=="ui_map" && !s.whatsapp && role=="AXRadioButton" && (inbar || depth==1) && enabled {
+        let caption=tab_label(item)
+        if ax_plain(caption,65) && s.controls.len()<40 && s.size<2500 {
+            s.controls.push(AxControl{role:"AXRadioButton",label:caption.clone(),id:""})
+            s.size+=caption.len+13
+        }
+        return
+    }
+    if s.tool=="ui_tab" {
+        // Cocoa exposes some source strips directly on the window. Do
+        // not treat nested form radios or ordinary buttons as navigation.
+        if (inbar || depth==1) && enabled && role=="AXRadioButton" {
+            s.choices_seen+=1
+            let title=tab_label(item)
+            if !title.is_empty() {s.tab_names+=1}
+            if std.text.ascii_lower_str(title)==std.text.ascii_lower_str(s.query) {
+                ax_pick(mut s.choice,item,role,title)
+            }
+            return
+        }
+        if !inbar && depth>0 && role!="AXGroup" && role!="AXSplitGroup" {return}
+    }
+    if (s.tool=="ui_search" || s.tool=="ui_tab") && role=="AXWebArea" {return}
     let rows=ax_results_container(role,id)
     let query=s.tool=="ui_matches" || s.tool=="ui_select" || s.tool=="ui_verify" || s.tool=="ui_compose" || s.tool=="ui_send" || s.tool=="ui_sent"
     if rows && (!query || (s.whatsapp && !ax_result_list(id) && !list)) { return }
@@ -207,12 +241,13 @@ fn ax_walk(mut s:AxQuery,item:Obj,depth:u64,list:bool) needs {Desk,Mac,UI,std.sy
         ax_inspect(mut s,item,role,sub,id)
     }
     if role=="AXStaticText" || role=="AXButton" || role=="AXTextField" || role=="AXTextArea" || role=="AXImage" || role=="AXLink" { return }
-    let .Some(items)=ax_children(item) else { return }
+    let children=if s.tool=="ui_tab" {attr(item,"AXChildren")} else {ax_children(item)}
+    let .Some(items)=children else { return }
     defer Desk.release(items)
     if Desk.typeOf(items)!=Desk.arrayId() { return }
     for i in 0..Desk.count(items) {
         if s.partial { break }
-        ax_walk(mut s,Desk.at(items,i),depth+1,list || rows)
+        ax_walk(mut s,Desk.at(items,i),depth+1,list || rows,inbar)
     }
 }
 
@@ -282,9 +317,23 @@ fn ax_write(root:Obj,win:Obj,item:Obj,pid:i32,text:str,search:bool) -> str needs
     if ax_value(item)==.Some(text.clone()) { return "OK · Text verified" }
     "Pending · Waiting for the exact field value"
 }
+fn tab_active(item:Obj) -> bool needs {Desk,Mac} {
+    let .Some(value)=attr(item,"AXValue") else {return false}
+    defer Desk.release(value)
+    if Desk.typeOf(value)==Desk.boolId() {return Desk.boolean(value)}
+    if Desk.typeOf(value)==Desk.numberId() {return Desk.numberBool(value)}
+    false
+}
 fn ax_effect(s:AxQuery,root:Obj,win:Obj,pid:i32,draft:str) -> str needs {Desk,Mac,UI,std.sys.Clock} {
-    if s.tool=="ui_map" { return std.json.encode(s.controls) }
-    if s.partial { return "Blocked · Incomplete accessibility scan" }
+    if s.tool=="ui_map" {
+        if s.partial && s.controls.len()==0 {return "Pending · Incomplete accessibility scan"}
+        if s.controls.len()==0 {return "Pending · Waiting for visible controls"}
+        return std.json.encode(s.controls)
+    }
+    if s.partial {
+        if s.tool=="ui_tab" || s.tool=="ui_search" || s.tool=="ui_focus" {return "Pending · Incomplete accessibility scan"}
+        return "Blocked · Incomplete accessibility scan"
+    }
     if s.tool=="ui_matches" {
         if s.whatsapp && (!s.listed || !s.named) && s.matches.len()==0 {
             if !s.listed && s.choice.hits==1 {return "Pending · Chats tab available"}
@@ -331,7 +380,24 @@ fn ax_effect(s:AxQuery,root:Obj,win:Obj,pid:i32,draft:str) -> str needs {Desk,Ma
         return "Pending · Send pressed, verify composer"
     }
     if s.choice.hits>1 { return "Blocked · Ambiguous match" }
-    let .Some(item)=s.choice.item else { return "Pending · No exact visible match yet" }
+    let .Some(item)=s.choice.item else {
+        if s.tool=="ui_tab" {
+            if s.choices_seen==0 {return "Pending · No tab strip visible"}
+            return "Pending · No match among ${s.tab_names} named tabs"
+        }
+        return "Pending · No exact visible match yet"
+    }
+    if s.tool=="ui_tab" {
+        if !editor_standard(win) {return "Blocked · Cannot select tabs in a dialog"}
+        if tab_label(item)!=s.choice.name {return "Blocked · Tab changed"}
+        if tab_active(item) {return "Tab selected · ${s.choice.name}"}
+        if Desk.press(item,ns("AXPress"))!=0 {return "Blocked · Tab unavailable"}
+        for i in 0..12u64 {
+            std.sys.Clock.sleep(std.time.millis(10))
+            if ax_same(root,"AXFocusedWindow",win) && tab_active(item) {return "Tab selected · ${s.choice.name}"}
+        }
+        return "Blocked · Tab selection unconfirmed"
+    }
     if s.tool=="ui_chats" {
         if !s.whatsapp || s.choice.name!="TabBarButton_Chats" || ax_text(item,"AXIdentifier")!="TabBarButton_Chats" {
             return "Blocked · Chats tab changed"
@@ -393,10 +459,19 @@ fn ax_dispatch(dest:MacState,a:Action) -> str needs {Desk,Mac,UI,IO,std.sys.Cloc
         return "Pending · Waiting for a focused window"
     }
     defer Desk.release(win)
+    // A focused native search field already identifies a unique target.
+    // Avoid traversing web content or hundreds of unrelated result rows.
+    if a.tool=="ui_search" && dest.name!="WhatsApp" && attr(root,"AXFocusedUIElement") is .Some(field) {
+        defer Desk.release(field)
+        if ax_text(field,"AXSubrole")=="AXSearchField" && ax_same(field,"AXWindow",win) && editor_standard(win)
+            && ax_same(root,"AXFocusedWindow",win) && ax_same(root,"AXFocusedUIElement",field) {
+            return ax_write(root,win,field,dest.pid,target,true)
+        }
+    }
     let keys=Mac.auto(UI.create(IO.array()))
     for key in ["AXRole","AXSubrole","AXIdentifier","AXHidden","AXVisible","AXEnabled","AXSelected"] { IO.append(keys,ns(key)) }
     let s=AxQuery {tool:a.tool.clone(),query:target.clone(),whatsapp:dest.name=="WhatsApp",keys,until:now()+480000}
-    ax_walk(mut s,win,0,false)
+    ax_walk(mut s,win,0,false,false)
     let result=ax_effect(s,root,win,dest.pid,draft)
     ax_drop(s.choice)
     ax_drop(s.selected)

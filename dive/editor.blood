@@ -1,0 +1,143 @@
+namespace dive
+
+
+fn editor_standard(win:Obj) -> bool needs {Desk,Mac} {
+    if ax_text(win,"AXIdentifier")=="open-panel" {return false}
+    if ax_text(win,"AXRole")!="AXWindow" || ax_text(win,"AXSubrole")!="AXStandardWindow" { return false }
+    if attr(win,"AXModal") is .Some(flag) {
+        defer Desk.release(flag)
+        if Desk.typeOf(flag)!=Desk.boolId() || Desk.boolean(flag) { return false }
+    }
+    for key in ["AXDefaultButton","AXCancelButton"] {
+        if attr(win,key) is .Some(button) { Desk.release(button);return false }
+    }
+    true
+}
+
+// The startup panel can contain a large file list. Only follow the panel
+// layout to a native New Document button. Never look at a file name.
+fn editor_new_button(item:Obj,depth:u64,until:u64) -> Option<Obj> needs {Desk,Mac,UI,std.sys.Clock} {
+    if depth>9 || now()>until {return .None}
+    let role=ax_text(item,"AXRole")
+    if role=="AXButton" {
+        let label=ax_accessible(item,false)
+        if ax_text(item,"AXIdentifier")=="NewDocumentButton" || label=="New Document" || label=="מסמך חדש" {return .Some(UI.hold(item))}
+        return .None
+    }
+    if role!="AXWindow" && role!="AXGroup" && role!="AXSheet" && role!="AXSplitGroup" {return .None}
+    let .Some(children)=attr(item,"AXChildren") else {return .None}
+    defer Desk.release(children)
+    if Desk.typeOf(children)!=Desk.arrayId() {return .None}
+    for i in 0..Desk.count(children) {
+        if now()>until {break}
+        if editor_new_button(Desk.at(children,i),depth+1,until) is .Some(button) {return .Some(button)}
+    }
+    .None
+}
+
+fn editor_new(mut dest:MacState) -> str needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    if dest.name!="TextEdit" || dest.pid<=0 {return "Blocked · Open TextEdit first"}
+    if !Desk.trusted() {return MAC_BLOCK}
+    let .Some(app)=running(dest.name) else {return "Blocked · TextEdit is closed"}
+    if Desk.pid(app)!=dest.pid {return "Blocked · TextEdit process changed"}
+    let root=Desk.application(dest.pid)
+    defer Desk.release(root)
+    let _=Desk.limit(root,0.05)
+    let .Some(old)=attr(root,"AXFocusedWindow") else {return "Pending · Waiting for TextEdit"}
+    defer Desk.release(old)
+    let title=ax_text(old,"AXTitle")
+    if dest.opening {
+        if title.is_empty() || title==dest.previous_title {return "Pending · Waiting for a new document window"}
+        if !editor_standard(old) {return "Pending · Waiting for a document window"}
+        let .Some(field)=attr(root,"AXFocusedUIElement") else {return "Pending · Waiting for document focus"}
+        defer Desk.release(field)
+        if ax_text(field,"AXRole")!="AXTextArea" {return "Pending · Waiting for a document editor"}
+        if !ax_same(field,"AXWindow",old) {return "Pending · Waiting for the editor window"}
+        if ax_value(field)!=.Some("") {return "Pending · Waiting for a blank document"}
+        dest.opening=false
+        dest.fresh_title=title.clone()
+        return "OK · New empty TextEdit document verified"
+    }
+    if !editor_standard(old) {
+        let .Some(button)=editor_new_button(old,0,now()+150000) else {return "Pending · Waiting for New Document"}
+        defer Desk.release(button)
+        if !ax_same(root,"AXFocusedWindow",old) {return "Pending · TextEdit window changed"}
+        if Desk.press(button,ns("AXPress"))!=0 {return "Blocked · New Document unconfirmed"}
+    } else {
+        let .Some(down)=Desk.key(0,45,true) else {return "Blocked · New Document unavailable"}
+        defer Desk.release(down)
+        let .Some(up)=Desk.key(0,45,false) else {return "Blocked · New Document unavailable"}
+        defer Desk.release(up)
+        Desk.flags(down,1048576)
+        Desk.flags(up,1048576)
+        if !ax_same(root,"AXFocusedWindow",old) {return "Pending · TextEdit window changed"}
+        Desk.post(dest.pid,down)
+        Desk.post(dest.pid,up)
+    }
+    // Poll from the app loop. A retry can only observe the new window.
+    dest.opening=true
+    dest.previous_title=title.clone()
+    dest.fresh_title=""
+    "Pending · Waiting for a new document window"
+}
+
+fn editor_role(name:str,role:str,sub:str) -> bool {
+    if sub=="AXSecureTextField" {return false}
+    role=="AXTextArea" || (name!="TextEdit" && (role=="AXTextField" || role=="AXSearchField"))
+}
+
+// An absent subrole is normal for a document. A failed AX read is not
+// evidence that the field is safe.
+fn editor_field(name:str,field:Obj) -> bool needs {Desk,Mac} {
+    let role=ax_text(field,"AXRole")
+    let pointer=0u64
+    let result=Desk.copyAttr(field,ns("AXSubrole"),mut pointer)
+    if result== -25205 || result== -25212 {return editor_role(name,role,"")}
+    if result!=0 || pointer==0 {return false}
+    let sub=Obj {raw:pointer}
+    defer Desk.release(sub)
+    Desk.typeOf(sub)==Desk.stringId() && editor_role(name,role,unpack(sub))
+}
+
+fn editor_type(dest:MacState,text:str) -> str needs {Desk,Mac,UI,IO,std.sys.Clock} {
+    if !ax_plain(text,512) || text.trim().is_empty() {return "Blocked · Invalid text"}
+    if !Desk.trusted() {return MAC_BLOCK}
+    let .Some(app)=running(dest.name) else {return "Blocked · Open the target app first"}
+    if dest.pid<=0 || Desk.pid(app)!=dest.pid {return "Blocked · Target changed"}
+    let root=Desk.application(dest.pid)
+    defer Desk.release(root)
+    let _=Desk.limit(root,0.05)
+    let .Some(win)=attr(root,"AXFocusedWindow") else {return "Pending · Waiting for a focused window"}
+    defer Desk.release(win)
+    if dest.name=="TextEdit" && !dest.fresh_title.is_empty() && ax_text(win,"AXTitle")!=dest.fresh_title {
+        return "Blocked · Document window changed"
+    }
+    if !editor_standard(win) {return "Blocked · Cannot type in a dialog"}
+    let .Some(field)=attr(root,"AXFocusedUIElement") else {return "Pending · Waiting for an editor"}
+    defer Desk.release(field)
+    if !editor_field(dest.name,field) {
+        return "Blocked · Focus an editable text field first"
+    }
+    if !ax_same(field,"AXWindow",win) || !ax_same(field,"AXTopLevelUIElement",win) {
+        return "Blocked · Editor is outside the focused window"
+    }
+    if ax_value(field)!=.Some("") {return "Blocked · Need an empty readable field"}
+    if !ax_same(root,"AXFocusedWindow",win) || !ax_same(root,"AXFocusedUIElement",field) {
+        return "Blocked · Editor focus changed"
+    }
+    let receipt=ax_write(root,win,field,dest.pid,text,false)
+    if receipt.starts_with("Blocked") {return receipt}
+    for i in 0..6u64 {
+        if ax_value(field)==.Some(text.clone()) {return "OK · Text verified"}
+        std.sys.Clock.sleep(std.time.millis(8))
+    }
+    "Blocked · Text entry unconfirmed, inspect the field"
+}
+
+test "editor input only accepts ordinary text fields and TextEdit document areas" {
+    assert editor_role("TextEdit","AXTextArea","")
+    assert !editor_role("TextEdit","AXTextField","AXSearchField")
+    assert !editor_role("Notes","AXTextField","AXSecureTextField")
+    assert !editor_role("Notes","AXStaticText","")
+    assert editor_role("Notes","AXTextField","AXSearchField")
+}

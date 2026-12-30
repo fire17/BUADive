@@ -6,6 +6,7 @@ struct Entry {
     event: str, detail: str, provider: str, model: str, target: str, world: World, planned_by: str
 }
 struct Agenda {
+    retry_until:u64=0, outcome:str="", literal:bool=false
     access_until:u64=0
     suspended_dest:MacState = MacState {}
     goal: str = "", plan: Plan = Plan {steps:[]}, at: u64 = 0, status: str = "Ready",
@@ -146,6 +147,12 @@ fn accepted(mut s: Session) needs { std.sys.Clock } {
         s.job.status = "Rejected"; s.notice = "Invalid batch"; s.tick += 1; return
     }
     if s.binding.target=="Mac" {
+        if !has_work(p) {
+            s.job.status="Stopped"
+            s.notice="No executable steps · try naming the app and action"
+            log(mut s,2,"Stopped","No complete plan returned",s.last_plan)
+            return
+        }
         let proposed=""
         for a in p.steps {
             if a.tool=="open_app" {
@@ -163,12 +170,12 @@ fn accepted(mut s: Session) needs { std.sys.Clock } {
         }
     }
     s.probation=false
-    s.job.origin = s.binding.model.clone()
+    s.job.origin = if s.job.literal {"Local"} else {s.binding.model.clone()}
     s.job.latency = s.last_plan
     s.job.start_us = s.thinking
     s.job.target = s.binding.target.clone()
     s.job.plan = p.clone()
-    log(mut s,1,"Plan · ${s.binding.model}","${p.steps.len()} actions",s.last_plan)
+    log(mut s,1,"Plan · ${s.job.origin}","${p.steps.len()} actions",s.last_plan)
     s.job.status = "Running"
     s.job.due = now()
     s.notice = "${p.steps.len()} steps · ${s.job.origin}"
@@ -223,6 +230,9 @@ fn submit(mut s: Session, goal: str) needs { IO, Mac, UI, std.sys.Clock, std.sys
         close_worker(mut s.planner)
     }
     s.run += 1
+    s.dest.opening=false
+    s.dest.fresh_title=""
+    s.dest.previous_title=""
     s.job = Agenda {goal:task.clone(),status:"Planning"}
     s.thinking = now()
     s.last_plan=0
@@ -233,6 +243,16 @@ fn submit(mut s: Session, goal: str) needs { IO, Mac, UI, std.sys.Clock, std.sys
 }
 fn plan_request(mut s: Session,task: str) needs { IO, Mac, UI, std.sys.Clock, std.sys.Fs } fails { love.Error } {
     request(mut s.xo,task)?
+    if s.binding.target=="Mac" && s.job.round==0 {
+        let fast=quick_plan(task,s.dest.name)
+        if fast.steps.len()>0 {
+            s.job.origin="Local"
+            s.job.literal=true
+            deliver(mut s.xo,fast)?
+            accepted(mut s)
+            return
+        }
+    }
     if s.binding.provider == "Local" { accepted(mut s); return }
     let original=s.binding.target=="Studio" && task==ORIGINAL_TASK && s.binding.provider!="Local"
     let content = if original { fixture_input() } else { prompt(s.binding.target,s.xo.peek("planner.request") ?? "",s.world) }
@@ -303,7 +323,7 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
     if s.job.status != "Running" || s.job.paused || now() < s.job.due { return }
     if s.job.at >= s.job.plan.steps.len() {
         s.job.status = "Complete"
-        s.notice = "Completed ${s.job.at} steps"
+        s.notice = if !s.job.outcome.is_empty() {s.job.outcome.clone()} else {"Completed ${s.job.at} steps"}
         log(mut s,5,"Complete",s.job.goal,now()-s.thinking)
         if s.stack.len()>0 { resume_last(mut s) }
         return
@@ -320,22 +340,40 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
         fail_job(mut s,"Use Send, a contact name, and your message")
         return
     }
-    if s.binding.target == "Mac" && !s.job.approved && needs_review(a,s.job.goal) {
+    if a.tool=="ui_tab" && s.dest.name=="WhatsApp" {
+        fail_job(mut s,"Use contact lookup for WhatsApp")
+        return
+    }
+    let draft=s.dest.name=="TextEdit" && !s.dest.fresh_title.is_empty() && requested_app(s.job.goal,"TextEdit") && a.tool=="type_text" && s.job.at>0 &&
+        s.job.plan.steps[s.job.at-1].tool=="new_document" && (s.job.goal.ends_with(a.arg) || s.job.goal.contains(q(a.arg)))
+    if s.binding.target == "Mac" && !draft && !s.job.approved && needs_review(a,s.job.goal) {
         s.job.status = "Review"
         s.notice = "Review ${a.tool} · ${a.arg}"
         log(mut s,2,"Needs approval","${a.tool}   ${a.arg}",0)
         return
     }
-    s.job.approved = false
     let start = now()
     let before = s.world.clone()
     let value = if s.binding.target == "Studio" { perform(mut s.world,a) } else { os_action(mut s.dest,a) }
     if value.starts_with("Pending · ") {
-        if s.job.attempt>=8 {fail_job(mut s,"Blocked · Control still unavailable");return}
+        if s.job.attempt==0 {
+            s.job.retry_until=now()+(if a.tool=="ui_tab" && value.contains("named tabs") {1200000u64} else {10000000u64})
+            s.notice=value[11..value.len].clone()
+            log(mut s,3,a.tool,"Waiting for UI",now()-start)
+        }
+        if s.notice!=value[11..value.len] {
+            s.notice=value[11..value.len].clone()
+            s.tick+=1
+        }
+        if now()>=s.job.retry_until || s.job.attempt>=90 {
+            fail_job(mut s,"Timeout · ${value[11..value.len]}")
+            return
+        }
         s.job.attempt+=1
-        s.job.due=now()+125000
+        s.job.due=now()+(if s.job.attempt<=4 {30000u64} else {125000u64})
         return
     }
+    s.job.approved=false
     s.job.attempt=0
     let us = now()-start
     s.prior_us = us
@@ -355,7 +393,20 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
     }
     log(mut s,4,if s.binding.target == "Studio" { "Verified" } else { "macOS receipt" },observed,now()-start-us)
     s.notice = "${s.job.at} / ${s.job.plan.steps.len()}    ${a.tool}    ${a.arg}"
-    if (a.tool=="inspect_ui" || a.tool=="ui_map") && can_continue(s.binding,s.job,observed) {
+    if s.binding.target=="Mac" && a.tool!="done" && a.tool!="wait" {
+        s.job.outcome=if a.tool=="calculate" {value.clone()}
+            else if a.tool=="type_text" {"Text verified · ${s.dest.name}"}
+            else if a.tool=="ui_search" {"Search field verified · ${s.dest.name}"}
+            else if a.tool=="inspect_ui" || a.tool=="ui_map" {"Controls read · ⌘ I for details"}
+            else if a.tool=="list_apps" || a.tool=="list_files" {"List ready · ⌘ I for details"}
+            else if a.tool=="open_app" || a.tool=="open_installed" || a.tool=="open_folder" || a.tool=="open_url" {"Opened ${s.dest.name}"}
+            else {value.clone()}
+    }
+    if s.binding.target=="Mac" && (a.tool=="inspect_ui" || a.tool=="ui_map") && s.job.origin!="Local" && s.binding.provider!="Local" {
+        if !can_continue(s.binding,s.job,observed) {
+            fail_job(mut s,"Partial · inspection limit reached")
+            return
+        }
         s.job.status="Observe"
         s.job.inspected_pid=s.dest.pid
         s.notice="Review button labels for the next turn"

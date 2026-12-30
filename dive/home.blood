@@ -252,7 +252,7 @@ fn simple(dir:str,fixture:str) needs { IO,UI,Mac,Desk,Pixels,Alert,std.sys.Clock
             std.sys.Stdio.write_out("${s.job.status} · ${s.notice} · ${s.show.detail} · ${s.show.folder}\n")?
             break
         }
-        let delay=if access_wait(s) && s.speech.len()==0 && !s.show.busy && !s.game.active {0.25} else if s.job.status=="Contact" && s.speech.len()==0 {if contact_display(s.contact).is_empty() {0.035} else {0.25}} else if fixtureRun || s.game.active || s.speech.len()>0 || s.job.status=="Planning" || (s.show.busy && !s.show.hold && s.show.step!=21) || (s.job.status=="Running" && !s.job.paused) {0.016}
+        let delay=if access_wait(s) && s.speech.len()==0 && !s.show.busy && !s.game.active {0.25} else if s.job.status=="Contact" && s.speech.len()==0 {if contact_display(s.contact).is_empty() {0.035} else {0.25}} else if fixtureRun || s.game.active || s.speech.len()>0 || s.job.status=="Planning" || s.job.status=="Launching" || (s.show.busy && !s.show.hold && s.show.step!=21) || (s.job.status=="Running" && !s.job.paused) {0.016}
             else if s.dest.deadline!=0 {0.055} else if s.planner.len()>0 || s.show.music.len()>0 {0.140} else {3600.0}
         if UI.event(sh.app,std.u64.MAX,UI.after(UI.dates(),delay),mode,true) is .Some(e) {
             let id=window_action(h,sh,e)

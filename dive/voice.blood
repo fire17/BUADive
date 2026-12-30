@@ -204,7 +204,7 @@ fn dispatch_input(mut sh:Shell,mut s:Session,mut draft:Binding,text:str,spoken:b
         let start=now()
         let result=discover_open(mut s.dest,text)
         if !result.is_empty() {
-            close_worker(mut s.planner)
+            if active(s.job) {cancel(mut s,"New command")}
             s.run+=1
             s.job=Agenda{origin:"Local",target:"Mac",goal:"Open installed application",status:if result.starts_with("Blocked") {"Stopped"} else if s.dest.deadline!=0 {"Launching"} else {"Complete"}}
             s.notice=if result.starts_with("Observed") {"${s.dest.name} is open"} else {result.clone()}

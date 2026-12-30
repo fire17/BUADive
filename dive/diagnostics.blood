@@ -16,9 +16,9 @@ const DIAGNOSTIC_LIMIT:u64=1048576
 
 fn diagnostic_tool(v:str) -> str {
     match v {
-        "open_app"|"open_url"|"open_folder"|"click"|"search"|"list_apps"|"list_files"|
+        "open_installed"|"open_app"|"open_url"|"open_folder"|"click"|"search"|"list_apps"|"list_files"|"new_document"|"calculate"|
         "inspect_ui"|"key"|"type_text"|"wait"|"scroll"|"done"|"draw"|"toggle"|"increment"|
-        "ui_chats"|"ui_map"|"ui_search"|"ui_matches"|"ui_select"|"ui_verify"|"ui_focus"|"ui_press"|
+        "ui_tab"|"ui_chats"|"ui_map"|"ui_search"|"ui_matches"|"ui_select"|"ui_verify"|"ui_focus"|"ui_press"|
         "ui_compose"|"ui_send"|"ui_sent"|"clear"|"submit" => v.clone(),
         _=>""
     }
@@ -56,30 +56,46 @@ fn diagnostic_reason(detail:str) -> str {
     if t.contains("contact") {return "contact_lookup"}
     if t.contains("composer") {return "composer"}
     if t.contains("draft") {return "draft_changed"}
-    if t.contains("conversation") || t.contains("header") {return "recipient_verification"}
-    if t.contains("send unconfirmed") {return "submission_unknown"}
+    if t.contains("conversation") || t.contains("header") || t.contains("recipient changed") {return "recipient_verification"}
+    if t.contains("send unconfirmed") || t.contains("submission unconfirmed") {return "submission_unknown"}
     if t.contains("scan") {return "accessibility_scan"}
+    if t.contains("partial") { return "partial" }
+    if t.contains("verification failed") || t.contains("verify failed") || t.contains("could not verify") ||
+        t.contains("unconfirmed") || t.contains("not verified") { return "verification_failed" }
+    if t.contains("version mismatch") { return "adapter_version" }
     if t.contains("mismatch") { return "launch_mismatch" }
     if t.contains("accessibility") { return "accessibility_permission" }
     if t.contains("screen recording") || t.contains("no capture") { return "screen_permission" }
     if t.contains("microphone") || t.contains("mic in use") { return "microphone" }
-    if t.contains("login") || t.contains("sign in") { return "authentication" }
+    // A transport error may offer sign-in as a hint. Prefer the observed failure.
+    if t.contains("disconnected") || t.contains("connection lost") || t.contains("connection closed") ||
+        t.contains("connection failed") || t.contains("cannot connect") || t.contains("session ended") ||
+        t.contains("pipe closed") { return "disconnected" }
+    if t.contains("login") || t.contains("sign in") || t.contains("sign-in") { return "authentication" }
     if t.contains("timeout") || t.contains("timed out") { return "timeout" }
     if t.contains("plan limit") || t.contains("quota") { return "quota" }
+    if t.contains("rate limit") { return "rate_limit" }
+    if t.contains("request rejected") || t.contains("session rejected") { return "provider_rejected" }
+    if t.contains("planner response failed") || t.contains("transcription failed") { return "provider_failed" }
     if t.contains("target changed") || t.contains("reopen it") { return "target_changed" }
     if t.contains("cannot open") { return "launch_failed" }
     if t.contains("not installed") { return "not_installed" }
     if t.contains("wrong application") || t.contains("application identifier") || t.contains("cannot verify") { return "bundle_check" }
     if t.contains("rejected url") { return "url_rejected" }
-    if t.contains("use open") { return "no_target" }
-    if t.contains("ambiguous") { return "ambiguous" }
+    if t.contains("use open") || t.contains("no target") || t.contains("open an app first") { return "no_target" }
+    if t.contains("ambiguous") || t.contains("multiple installed apps") { return "ambiguous" }
     if t.contains("button not found") || t.contains("button unavailable") { return "button_unavailable" }
+    if t.contains("control still unavailable") || t.contains("control unavailable") { return "control_unavailable" }
+    if t.contains("cannot focus") || t.contains("focused field") { return "focus_failed" }
+    if t.contains("protected action") { return "protected_action" }
+    if t.contains("unsupported") || t.contains("no handler") { return "unsupported" }
     if t.contains("no focused window") { return "no_window" }
     if t.contains("observation expired") { return "expired" }
     if t.contains("cancel") || t=="stopped" || t=="kept local" { return "cancelled" }
     if t.contains("unavailable") || t.contains("cannot launch") || t.contains("could not start") { return "unavailable" }
-    if t.contains("disconnected") || t.contains("connection lost") { return "disconnected" }
-    if t.contains("invalid") || t.contains("no structured") || t.contains("without a plan") { return "invalid_response" }
+    if t.contains("invalid") || t.contains("no structured") || t.contains("without a plan") ||
+        t.contains("no complete plan") || t.contains("unexpected model event") || t.contains("incompatible plan") ||
+        t.contains("no actionable") || t.contains("no action") { return "invalid_response" }
     if t.contains("blocked") { return "blocked" }
     "other"
 }
@@ -87,7 +103,7 @@ fn diagnostic_event(name:str) -> str {
     match name {
         "Voice"|"Typed"|"Request"|"Proposed app"|"Proposed URL"|"Launch mismatch"|"Needs approval"|
         "Unclear confirmation"|"Approved"|"Voice approval"|"Verified"|"macOS receipt"|"Listening"|"Mic off"|"Voice paused"|
-        "Paused"|"Resumed"|"Cancelled"|"Stopped"|"Rejected"|"Complete"|"Ready"|"Provider"|
+        "Paused"|"Resumed"|"Cancelled"|"Stopped"|"Rejected"|"Partial"|"Complete"|"Ready"|"Provider"|
         "Validated"|"Warm session"|"Connecting"|"Binding changed"|"Swap rejected"|"XO online"|
         "Automatic rollback"|"Steered"|"Suspended"|"Observation required"|"Share review"|
         "Observation shared"|"Frame approved"|"Reading main display"|"Captured locally"|
@@ -179,20 +195,28 @@ fn diagnostic_row(mut d:Diagnostics,e:Entry) -> DiagnosticLine {
             model="Rules"
             if d.tool=="open_url" && d.requested=="WhatsApp Web" { d.proposed="WhatsApp Web" }
         }
-        if d.tool=="open_app" {
+        if d.tool=="open_app" || d.tool=="open_folder" || d.tool=="open_url" || d.tool=="search" {
             let name=diagnostic_receipt(e.detail)
-            if !name.is_empty() { d.proposed=name.clone() }
+            // The browser is the observed process. Keep the web destination separate.
+            if d.tool=="open_app" && !name.is_empty() { d.proposed=name.clone() }
             if e.detail.starts_with("Observed ") { observed=name.clone() }
             else if e.detail.starts_with("Launch accepted") { phase="accepted" }
         }
         if e.detail.starts_with("Blocked") { phase="blocked";err=diagnostic_reason(e.detail) }
-    } else if event=="Stopped" || event=="Rejected" || event=="Swap rejected" || event=="Cancelled" || event=="Retry" ||
+    } else if event=="Rejected" {
+        // This detail can contain an entire model reply with arbitrary user text.
+        phase="failed"
+        err="invalid_response"
+    } else if event=="Partial" {
+        phase="partial"
+        err="partial"
+    } else if event=="Stopped" || event=="Swap rejected" || event=="Cancelled" || event=="Retry" ||
         (event=="Mic off" && e.detail!="Listening ended" && e.detail!="Microphone off") {
         phase=if e.detail.starts_with("Blocked") { "blocked" } else if event=="Cancelled" { "cancelled" } else { "failed" }
         err=diagnostic_reason(e.detail)
     } else if event=="Complete" || event=="Finished" || event=="Ready" { phase="complete" }
     else if event=="Provider" || event=="Plan" || event=="Connecting" || event=="Warm session" { phase="planning" }
-    if e.planned_by=="Local" && (event=="Proposed app" || event=="Proposed URL" || event=="macOS receipt" || d.route=="contact") {
+    if e.planned_by=="Local" && (event=="Stopped" || event=="Plan" || event=="Dispatch" || event=="Complete" || event=="Validated" || event=="Proposed app" || event=="Proposed URL" || event=="macOS receipt" || d.route=="contact") {
         provider="Local"
         model="Rules"
     }
@@ -311,9 +335,52 @@ test "diagnostics distinguish dispatch from successful observation and reject ar
     let done=diagnostic_row(mut d,e)
     assert done.phase=="executed" && done.observed=="Calculator"
     assert !std.json.encode(done).contains("123456")
+    e.event="Typed"
+    e.detail="Open https://example.org/PRIVATE"
+    let _=diagnostic_row(mut d,e)
+    e.event="open_url"
+    e.detail="https://example.org/PRIVATE"
+    assert diagnostic_row(mut d,e).proposed=="Web"
+    e.event="macOS receipt"
+    e.detail="Observed Safari · PID 123456"
+    let browser=diagnostic_row(mut d,e)
+    assert browser.proposed=="Web" && browser.observed=="Safari" && browser.error.is_empty()
+    assert !std.json.encode(browser).contains("PRIVATE")
     for kind in ["click","type_text","PRIVATE","Direct · PRIVATE","macOS receipt","Provider","RealTalk · PRIVATE"] {
         e.event=kind.clone()
         e.detail="PRIVATE clipboard /Users/PRIVATE"
         assert !std.json.encode(diagnostic_row(mut d,e)).contains("PRIVATE")
+    }
+}
+
+test "diagnostics classify direct planner and Mac failures without exposing arguments" {
+    assert diagnostic_reason("OpenAI · Connection closed. Check sign-in and network")=="disconnected"
+    assert diagnostic_reason("OpenAI · Connection failed")=="disconnected"
+    assert diagnostic_reason("Model session ended")=="disconnected"
+    assert diagnostic_reason("OpenAI · Check OpenAI sign-in")=="authentication"
+    assert diagnostic_reason("OpenAI · Model rate limit")=="rate_limit"
+    assert diagnostic_reason("OpenAI · Model request rejected")=="provider_rejected"
+    assert diagnostic_reason("OpenAI · No complete plan returned")=="invalid_response"
+    assert diagnostic_reason("OpenAI · Planner response failed")=="provider_failed"
+    assert diagnostic_reason("Blocked · No target")=="no_target"
+    assert diagnostic_reason("Blocked · Control still unavailable")=="control_unavailable"
+    assert diagnostic_reason("Blocked · Text entry unconfirmed, inspect the field")=="verification_failed"
+    assert diagnostic_reason("Blocked · Verification failed")=="verification_failed"
+    assert diagnostic_reason("Submission unconfirmed. Check WhatsApp")=="submission_unknown"
+    assert diagnostic_reason("Blocked · Partial result")=="partial"
+    let d=Diagnostics {}
+    let e=Entry {id:1,run:1,generation:1,stage:2,time_us:0,cost_us:0,event:"Rejected",
+        detail:"{\"steps\":[{\"tool\":\"click\",\"arg\":\"PRIVATE Contact timeout\"}]}",
+        provider:"OpenAI",model:REALTIME,target:"Mac",world:World {},planned_by:"PRIVATE"}
+    let rejected=diagnostic_row(mut d,e)
+    assert rejected.error=="invalid_response" && rejected.phase=="failed"
+    assert !std.json.encode(rejected).contains("PRIVATE")
+    e.event="Partial"
+    assert diagnostic_row(mut d,e).phase=="partial"
+    for tool in ["new_document","calculate"] {
+        e.event=tool.clone()
+        let row=diagnostic_row(mut d,e)
+        assert row.phase=="attempt" && row.tool==tool && row.event=="Dispatch"
+        assert !std.json.encode(row).contains("PRIVATE")
     }
 }

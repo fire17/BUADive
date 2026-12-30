@@ -5,7 +5,7 @@ namespace dive
 fn can_continue(b: Binding,j: Agenda,receipt: str) -> bool {
     if b.target!="Mac" || j.target!="Mac" || b.provider=="Local" || j.origin!=b.model { return false }
     if j.round>=3 || j.at==0 || j.at!=j.plan.steps.len() || (j.plan.steps[j.at-1].tool!="inspect_ui" && j.plan.steps[j.at-1].tool!="ui_map") { return false }
-    !receipt.is_empty() && receipt.len<=1400 && !receipt.starts_with("Blocked ·")
+    !receipt.is_empty() && receipt.len<=4800 && receipt!="[]" && !receipt.starts_with("Blocked ·")
 }
 
 fn observation(j: Agenda, dest: MacState, receipt: str) -> str {
@@ -65,10 +65,31 @@ fn accept_proposal(mut s: Session,raw: str) needs { std.sys.Clock } fails { love
         contact_begin(mut s,c)
         return
     }
+    // File-system discovery is only available to the literal local parser.
+    if s.binding.target=="Mac" && !remote_capabilities(p) {p=Plan{steps:[]}}
     let batch=grounded(s.binding,p,s.job.round)
     if batch!=p {
         log(mut s,2,"Observation required","Discarded predictions pending inspection",0)
     }
     deliver(mut s.xo,batch)?
     accepted(mut s)
+}
+
+fn remote_capabilities(p:Plan)->bool {
+    for a in p.steps {
+        if a.tool=="open_installed" {return false}
+    }
+    true
+}
+test "normal AX maps can continue but empty or oversized receipts cannot finish the request" {
+    let b=Binding{target:"Mac",provider:"OpenAI",model:REALTIME}
+    let j=Agenda{target:"Mac",origin:REALTIME,at:1,plan:Plan{steps:[action("ui_map","")]}}
+    let controls:Vec<AxControl>=[]
+    for i in 0..36u64 {controls.push(AxControl{role:"AXButton",label:"Button $i",id:"label$i"})}
+    let raw=std.json.encode(controls)
+    assert raw.len>1400 && can_continue(b,j,raw)
+    assert !can_continue(b,j,"[]")
+    assert !can_continue(b,j,"$raw$raw$raw")
+    assert !remote_capabilities(Plan{steps:[action("open_installed","dictionary")]})
+    assert remote_capabilities(route("open Calculator; read"))
 }

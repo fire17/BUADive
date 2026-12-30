@@ -27,9 +27,16 @@ fn wrong_destination(goal:str,p:Plan) -> bool {
     let negative=low.starts_with("don't open ") || low.starts_with("do not open ") ||
         low.starts_with("אל תפתח") || low.starts_with("לא לפתוח ")
     for a in p.steps {
+        if a.tool=="open_installed" {
+            let safe=std.text.ascii_lower_str(goal)
+            if negative || !(safe.contains("open ${a.arg} ") || safe.contains("פתח ${a.arg} ") || safe.contains("launch ${a.arg} ")) {return true}
+        }
         if a.tool=="open_app" {
             let app=app_name(a.arg)
             if negative || app.is_empty() || (!native.is_empty() && native!=app) { return true }
+            if app=="Calculator" && p.steps.len()==2 && p.steps[1].tool=="calculate" &&
+                (low.starts_with("calculate ") || low.starts_with("compute ") || low.starts_with("what is ") ||
+                 low.starts_with("חשב ") || low.starts_with("תחשב ") || low.starts_with("כמה זה ")) {continue}
             if !requested_app(goal,app) && native!=app { return true }
             if wa && app!="WhatsApp" && (app=="Safari" || app=="Google Chrome" || app=="Firefox" || app=="Dia") {return true}
         }
@@ -40,9 +47,9 @@ fn wrong_destination(goal:str,p:Plan) -> bool {
 }
 fn needs_review(a:Action,goal:str) -> bool {
     match a.tool {
-        "open_app" | "open_folder" | "inspect_ui" | "list_apps" | "list_files" |
-        "wait" | "done" | "scroll" | "ui_map" | "ui_focus" => false,
-        "ui_search" => !std.text.ascii_lower_str(goal).contains(std.text.ascii_lower_str(a.arg)),
+        "open_app" | "open_installed" | "open_folder" | "inspect_ui" | "list_apps" | "list_files" |
+        "new_document" | "calculate" | "wait" | "done" | "scroll" | "ui_map" | "ui_focus" => false,
+        "ui_tab" | "ui_search" => !std.text.ascii_lower_str(goal).contains(std.text.ascii_lower_str(a.arg)),
         "open_url" | "search" => command(goal)!=a,
         _ => true
     }

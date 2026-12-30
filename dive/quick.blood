@@ -1,0 +1,96 @@
+namespace dive
+
+// Only complete literal requests bypass the model. A grammar miss falls
+// through as a whole, never as a partially executed prefix.
+fn quick_plan(goal:str,last:str) -> Plan {
+    let empty=Plan{steps:[]}
+    let p=Plan{steps:[]}
+    let text=goal.trim()
+    if text.is_empty() || text.len>1600 {return empty}
+    let low=std.text.ascii_lower_str(text)
+    let name=last.clone()
+    for separator in [" and then "," then "," and "," ואז "," ותחשב "," וחשב "," ותכתוב "," וכתוב "," ותקליד "," וחפש "," ותחפש "," וגלול ", "; "] {
+        let i=low.find(separator) ?? continue
+        let first=command(text[0..i])
+        if first.tool!="open_app" && first.tool!="open_folder" {
+            let extra=discover_target(text[0..i])
+            if extra.is_empty() || !installed_guard(extra,"") {continue}
+            first=action("open_installed",extra)
+        }
+        name=if first.tool=="open_folder" {"Finder"} else {first.arg.clone()}
+        p.steps.push(first.clone())
+        let next=text[i+separator.len..text.len].trim()
+        text=if separator.starts_with(" ו") && separator!=" ואז " {"${separator[3..separator.len]}$next"} else {next.clone()}
+        break
+    }
+    let key=std.text.ascii_lower_str(text)
+    let a=command(text)
+    if (a.tool=="open_app" && p.steps.len()>0) || a.tool=="open_folder" || a.tool=="scroll" ||
+        key=="list_apps" || key=="inspect" || key=="observe" || a.tool=="list_files" ||
+        (a.tool=="open_url" && p.steps.len()==0 && text.contains("https://")) {
+        p.steps.push(a.clone())
+    } else if key.starts_with("select tab ") || key.starts_with("switch to tab ") || key.starts_with("בחר לשונית ") {
+        let i=key.find("tab ") ?? (key.find("לשונית ") ?? return empty)
+        let label=text[i+(if key.starts_with("בחר") {"לשונית ".len} else {4u64})..text.len].trim()
+        p.steps.push(action("ui_tab",label))
+    } else if key=="read" || key=="inspect ui" || key=="הצג כפתורים" || key=="read buttons" || key=="list buttons" || key=="show controls" {
+        p.steps.push(action("ui_map",""))
+    } else {
+        let found=false
+        for prefix in ["calculate ","compute ","what is ","חשב ","תחשב ","תחשב לי ","חשב לי ","כמה זה ","כמה זה יוצא "] {
+            if !key.starts_with(prefix) || (p.steps.len()>0 && name!="Calculator") {continue}
+            let expr=arithmetic(phrase_key(key[prefix.len..key.len]))
+            if expr.is_empty() {continue}
+            if p.steps.len()==0 {p.steps.push(action("open_app","Calculator"))}
+            p.steps.push(action("calculate",expr))
+            found=true
+            break
+        }
+        if !found && !name.is_empty() {
+            for prefix in ["type ","write ","כתוב ","תכתוב ","הקלד ","תקליד ","search for ","search ","חפש ","תחפש "] {
+                if !key.starts_with(prefix) {continue}
+                let val=text[prefix.len..text.len].trim()
+                if val.is_empty() {return empty}
+                if prefix.contains("search") || prefix.contains("חפש") {
+                    if p.steps.len()==0 || name=="WhatsApp" {return empty}
+                    p.steps.push(action("ui_search",val))
+                } else {
+                    if name!="TextEdit" || p.steps.len()==0 {return empty}
+                    p.steps.push(action("new_document",""))
+                    p.steps.push(action("type_text",val))
+                }
+                found=true
+                break
+            }
+        }
+        if !found {return empty}
+    }
+    if !permits(p,"Mac") || wrong_destination(goal,p) {return empty}
+    p
+}
+fn has_work(plan:Plan)->bool {
+    for step in plan.steps {
+        if step.tool!="done" && step.tool!="wait" {return true}
+    }
+    false
+}
+
+test "literal desktop tasks keep case and bind compound actions to the requested app" {
+    let p=quick_plan("פתח את המחשבון ותחשב 37 כפול 19","WhatsApp")
+    assert p.steps.len()==2 && p.steps[1]==action("calculate","37*19")
+    assert quick_plan("Open TextEdit and type Dive שלום!","").steps[2]==action("type_text","Dive שלום!")
+    assert quick_plan("פתח את TextEdit ותכתוב שלום לכולם","").steps[2]==action("type_text","שלום לכולם")
+    assert quick_plan("open Maps then search for New York","").steps[1]==action("ui_search","New York")
+    assert quick_plan("Open Dictionary and search for glacier","").steps[0]==action("open_installed","dictionary")
+    assert quick_plan("Open Terminal and search for glacier","").steps.len()==0
+    assert quick_plan("Open Clock and select tab Stopwatch","").steps[1]==action("ui_tab","Stopwatch")
+    assert quick_plan("בחר לשונית Dictionary","Dictionary").steps[0]==action("ui_tab","Dictionary")
+    assert quick_plan("Open Downloads then list buttons","").steps[1].tool=="ui_map"
+    assert quick_plan("open https://example.org/A","").steps[0].arg=="https://example.org/A"
+    assert quick_plan("Open Calculator and send an email","").steps.len()==0
+    assert quick_plan("do not open Calculator and calculate 2+3","").steps.len()==0
+    assert quick_plan("Open WhatsApp then type Hello","").steps.len()==0
+    assert !has_work(route("wait 10;done"))
+    assert !desktop(action("calculate",""))
+    assert !desktop(action("calculate","5*6; click Send"))
+}

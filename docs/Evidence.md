@@ -30,6 +30,27 @@ The [voice setup](https://github.com/AliSharjeell/BUADive/blob/27cbdc7308e19c7ef
 | Codex | `gpt-6.3-astra` | 3,930 | 7,337 |
 | Antigravity | `gemini-4-neon` | 4,451 | 8,359 |
 
+## Native desktop trials in 0.7.0
+
+These are single runs on a Mac during development of the signed 0.7.0 build. Timings come from Dive’s request and completion events for typed commands. They include planning and native dispatch. They exclude dictation and independent checks of the target windows. No test here measured parity across arbitrary apps or compared two runs of the same video.
+
+The previous version requested two approvals and posted a whole arithmetic expression as one input event. Calculator showed only the first digit, 3. The updated app presses the native keypad controls and reads the display. A cold TextEdit launch also exposed the Open panel late. Dive now waits for the new blank document and verifies the exact field value.
+
+| Command or goal | Route | Elapsed | Independent observation |
+| --- | --- | ---: | --- |
+| פתח את המחשבון ותחשב 37 כפול 19 | Local, Calculator running | 0.89 s | 703 on Calculator and in Dive |
+| Open TextEdit and type Dive שלום 482 | Local, cold launch | 4.08 s | Mixed-language text in a new document |
+| Open Downloads then list buttons | Local | 7.00 s | Finder process bound and control scan returned. This trial included a slow system launch |
+| Open Dictionary and search for mountain | Discovered app, cold launch | 6.17 s | Field updated. Wikipedia returned no entries |
+| Open Dictionary and select tab Dictionary | Discovered app, running | 0.49 s | Matching entries for mountain appeared |
+| פתח Dictionary וחפש glacier | Discovered app, running | 0.16 s | Field verified. The local definition and list entries appeared |
+| Multiply 24 by 16 in Calculator, switch to Clock and select Stopwatch without starting it | Direct gpt-realtime-2.1, new connection | 3.70 s | Calculator showed 384. Stopwatch selected with Start still available |
+| Return to World Clock, phrased in Hebrew | Direct gpt-realtime-2.1, warm connection | 1.05 s | World Clock selected |
+
+The multi-app request took 2.37 seconds to plan. Its five steps were open_app, calculate, open_app, ui_tab and done. The warm follow-up took 0.91 seconds to plan. The voice check used a Hebrew PCM fixture with two commands. The hardware microphone stayed off. The native suites passed 70 Dive tests and seven link tests.
+
+A verified field value does not guarantee a result from a search service. A PID receipt establishes a running application, and the active tab or document can still change. Some apps lack accessible controls. Label sharing and sensitive actions can still pause a run.
+
 ## Signed application checks in 0.6.1
 
 macOS reported that Accessibility was enabled for the earlier ad hoc build while the running application reported a denied grant. After signing with a stable identity and renewing just this app’s grant, Dive detected the change without restarting. An in-app command opened WhatsApp, and a follow-up matched a visible contact in about 115 ms. A subsequent signed update retained its permission. Two typed Hebrew commands with synthetic text then reached a preview inside Dive. The first included switching WhatsApp from Updates to Chats and took 1.02 seconds. The second combined launch, search and message text in a single command and took 0.61 seconds. Both previews were cancelled. Submission was tested with mock receipts only. No test message was sent.
