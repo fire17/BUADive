@@ -70,6 +70,39 @@ fn quiet_verify(mut dest:MacState,target:QuietTarget,app:Obj,front:i32)->str nee
     dest=MacState{name:target.name.clone(),pid}
     "Observed ${target.name} · PID $pid"
 }
+// A successful launch can leave a document app with zero windows. Only
+// an explicit background launch may request a window.
+fn quiet_reopen_allowed(until:u64,t:u64,attempted:bool,error:str)->bool {
+    !attempted && error=="No window" && t<until && until-t<=3600000
+}
+fn quiet_reopen(dest:MacState,front:i32)->bool needs {Desk,Mac,IO} {
+    if front<=0 || tree_front()!=front || dest.pid<=0 || !Desk.trusted() {return false}
+    let .Some(target)=quiet_target(dest.name) else {return false}
+    let instances=Desk.qlInstances(Desk.qlApps(),ns(target.id))
+    if Desk.count(instances)!=1 {return false}
+    let app=Desk.at(instances,0)
+    let checked=MacState{}
+    let _=quiet_verify(mut checked,target,app,front)
+    if checked.pid!=dest.pid || Desk.hiddenApp(app) || !Desk.quietReady(app) {return false}
+    let root=Desk.application(dest.pid)
+    defer Desk.release(root)
+    let _=Desk.limit(root,0.08)
+    let .Some(windows)=attr(root,"AXWindows") else {return false}
+    defer Desk.release(windows)
+    if Desk.typeOf(windows)!=Desk.arrayId() || Desk.count(windows)!=0 {return false}
+    if tree_front()!=front || Desk.terminatedApp(app) || Desk.activeApp(app) || Desk.hiddenApp(app) {return false}
+    let .Some(reopened)=Desk.qlLaunch(workspace(),target.url,0x300,Desk.wvEmpty(IO.maps()),0) else {return false}
+    let after=MacState{}
+    let _=quiet_verify(mut after,target,reopened,front)
+    after.pid==dest.pid
+}
+test "background launch can request a window once only during startup" {
+    assert quiet_reopen_allowed(5000000,1400000,false,"No window")
+    assert !quiet_reopen_allowed(5000000,1300000,false,"No window")
+    assert !quiet_reopen_allowed(5000000,1500000,true,"No window")
+    assert !quiet_reopen_allowed(5000000,1500000,false,"Not a standard window")
+    assert !quiet_reopen_allowed(0,1500000,false,"No window")
+}
 fn quiet_open(mut dest:MacState,name:str) ->str needs {Desk,Mac,IO} {
     dest=MacState{}
     let front=tree_front()

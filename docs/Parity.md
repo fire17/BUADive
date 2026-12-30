@@ -101,11 +101,17 @@ The signed app's headless entry points exercised the control loop against real p
 
 A separate Love process sampled the foreground process 4,109 times over 40 seconds during this suite. No change was observed. The longest gap was 19.8 ms. Shorter changes cannot be ruled out. After installing the signed build, a further 1,441 samples covered the background Home launch and live Dictionary and Grapher retests. The foreground stayed the same. Exact timings are individual observations on this machine. No side-by-side speed comparison was performed.
 
-The direct provider was gpt-realtime-2.1, with gpt-live-transcribe for speech. No Helium or RealTalk session was used. The native tests passed for 131 Dive, 9 Link and 4 reviewer cases. The signed integration test also passed. The installed kqueue watcher processed a new synthetic background receipt after restart.
+The direct provider was gpt-realtime-2.1, with gpt-live-transcribe for speech. No Helium or RealTalk session was used. The native tests passed for 132 Dive, 9 Link and 4 reviewer cases. The signed integration test also passed. The installed kqueue watcher processed a new synthetic background receipt after restart.
 
 The stdio MCP client initialized, listed five tools, read status, observed a real window, obtained bounds, selected and restored a tab and cleared its session. Reusing a spent observation was rejected. The local clipboard, window geometry and foreground overlay have logic tests only. No live clipboard writes, real message delivery or system permission resets were attempted.
 
 The silent project run produced editable drawing and comparison files, a 43-mesh Sculta GLB, a DOCX and a one-page PDF with five paragraphs in 8.6 seconds. It exercised the existing scene template. The fresh guest daily game returned 450 points after all seven prompts. A guest chess attempt stopped before the match because the site required browser verification. An older successful match does not establish success in this run.
+
+### Cold launch regression and fix in build 18
+
+A second start of Grapher and ColorSync Utility left each process with zero native windows. Both commands timed out. After adding one bounded nonactivating window request, the same processes completed two tab changes each in 1.2 and 1.7 seconds. After quitting both, the same commands from a cold start took 1.2 and 1.6 seconds. A separate monitor saw the same foreground process across 1,440 and 1,447 samples in the two trials.
+
+The final signed build also handles opening the app separately before specifying a task. Grapher became ready in 221 ms. A separate visual rightmost and leftmost tab task completed in 5.1 seconds with a fresh observation after pixels changed. ColorSync Utility completed the combined startup and navigation in 1.6 seconds. The foreground stayed unchanged across 1,648 samples in 16 seconds. A further 1,029 samples covered the installed Home launch in standby and a successful 2.4 second Dictionary semantic task. These trials cover the apps and starting conditions described here. An app that requires activation or exposes no usable native controls can still block a task.
 
 ### What changed and what remains
 

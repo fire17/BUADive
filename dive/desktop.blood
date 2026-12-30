@@ -52,6 +52,7 @@ extern service Desk {
     @objc("orderFront:") fn markerOrder(o:Obj,sender:u64)
     @objc("terminate") fn requestQuit(o:Obj)->bool
     @objc("isActive") fn activeApp(o:Obj)->bool
+    @objc("isFinishedLaunching") fn quietReady(o:Obj)->bool
     @objc("isHidden") fn hiddenApp(o:Obj)->bool
     @objc("isTerminated") fn terminatedApp(o:Obj)->bool
     fn position(kind:u32,mut p:Point)->Option<Obj> = "AXValueCreate"
