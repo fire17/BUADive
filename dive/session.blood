@@ -360,6 +360,9 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
     let before = s.world.clone()
     let actual=if a.tool=="ui_tab" && !s.job.resolved_tab.is_empty() {action("ui_tab",s.job.resolved_tab)} else {a.clone()}
     let value = if s.binding.target == "Studio" { perform(mut s.world,a) } else { os_action(mut s.dest,actual) }
+    if s.binding.target=="Mac" && s.job.literal && a.tool=="ui_search" {
+        value=apply_search(s.dest,a.arg,value)
+    }
     if value.starts_with("Pending · ") {
         if repair_tab(mut s,a,value) {return}
         if s.job.attempt==0 {
@@ -407,6 +410,7 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
     if s.binding.target=="Mac" && a.tool!="done" && a.tool!="wait" {
         s.job.outcome=if a.tool=="calculate" {value.clone()}
             else if a.tool=="type_text" {"Text verified · ${s.dest.name}"}
+            else if a.tool=="ui_search" && value.starts_with("Filter applied") {value.clone()}
             else if a.tool=="ui_search" {"Search field verified · ${s.dest.name}"}
             else if a.tool=="inspect_ui" || a.tool=="ui_map" {"Controls read · ⌘ I for details"}
             else if a.tool=="list_apps" || a.tool=="list_files" {"List ready · ⌘ I for details"}

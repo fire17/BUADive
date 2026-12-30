@@ -513,3 +513,45 @@ test "AX excludes voice buttons, secure inputs and duplicate destinations" {
     s.duplicates=2
     assert ax_title_ok(s).starts_with("Blocked")
 }
+
+// Some search fields tokenize on Return. Use this only for verified local
+// catalogue windows. No generic form, WebView or chat gets a Return here.
+fn token_search_allowed(name:str,bundle:str,role:str,sub:str)->bool {
+    name=="Font Book" && bundle=="com.apple.FontBook" && role=="AXTextField" && sub=="AXSearchField"
+}
+fn apply_search(dest:MacState,text:str,value:str)->str needs {Desk,Mac,UI,std.sys.Clock} {
+    if !value.starts_with("OK") || dest.name!="Font Book" {return value.clone()}
+    let .Some(app)=running(dest.name) else {return "Blocked · Search app closed"}
+    if dest.pid<=0 || Desk.pid(app)!=dest.pid {return "Blocked · Target changed"}
+    let .Some(bundle)=Desk.identifier(app) else {return "Blocked · Cannot verify search app"}
+    let root=Desk.application(dest.pid)
+    defer Desk.release(root)
+    let _=Desk.limit(root,0.18)
+    let .Some(win)=attr(root,"AXFocusedWindow") else {return "Blocked · No focused window"}
+    defer Desk.release(win)
+    let .Some(field)=attr(root,"AXFocusedUIElement") else {return "Blocked · No focused field"}
+    defer Desk.release(field)
+    if !token_search_allowed(dest.name,unpack(bundle),ax_text(field,"AXRole"),ax_text(field,"AXSubrole")) ||
+       !editor_standard(win) || !ax_same(field,"AXWindow",win) {return "Blocked · Check the search field"}
+    let .Some(down)=Desk.key(0,36,true) else {return "Blocked · Search key unavailable"}
+    defer Desk.release(down)
+    let .Some(up)=Desk.key(0,36,false) else {return "Blocked · Search key unavailable"}
+    defer Desk.release(up)
+    Desk.flags(down,0)
+    Desk.flags(up,0)
+    if ax_value(field)!=.Some(text.clone()) || !ax_same(root,"AXFocusedWindow",win) ||
+       !ax_same(root,"AXFocusedUIElement",field) {return "Blocked · Search focus changed"}
+    Desk.post(dest.pid,down)
+    Desk.post(dest.pid,up)
+    for i in 0..10u64 {
+        std.sys.Clock.sleep(std.time.millis(22))
+        if ax_value(field)==.Some("\u{fffc}") {return "Filter applied · Font Book"}
+    }
+    "Blocked · Filter unconfirmed, check results"
+}
+test "only a native catalogue search may confirm a filter without another action" {
+    assert token_search_allowed("Font Book","com.apple.FontBook","AXTextField","AXSearchField")
+    assert !token_search_allowed("Font Book","other","AXTextField","AXSearchField")
+    assert !token_search_allowed("WhatsApp","net.whatsapp.WhatsApp","AXTextField","AXSearchField")
+    assert !token_search_allowed("Font Book","com.apple.FontBook","AXTextField","AXSecureTextField")
+}
