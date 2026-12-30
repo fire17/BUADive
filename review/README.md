@@ -1,6 +1,6 @@
 # Dive background review
 
-This optional Mac user service watches for completed Dive sessions. It uses the Love toolchain, an installed Codex CLI at `~/.bun/bin/codex` and the current CLI login. Each flagged run consumes a Codex request. Read the [recording and data boundaries](../README.md#run-history-and-background-review-in-09) before enabling it. This is independent of app bundle signing. No cron, interval or user keystrokes are used.
+This optional Mac user service watches for completed Dive sessions. It uses the Love toolchain, an installed Codex CLI at `~/.bun/bin/codex` and the current CLI login. Each flagged run can consume a Codex request. Read the [recording and data boundaries](../README.md#run-history-and-background-review-in-09) before enabling it. This is independent of app bundle signing. No cron, interval or user keystrokes are used.
 
 Build and install from the repository root as the logged-in user. To upgrade, unload both jobs first while no review is active. Reinstall after changing the source snapshot. The example assumes a home path without XML metacharacters.
 
@@ -24,11 +24,12 @@ for job in diagnosis review; do
   sed "s@__HOME__@$HOME@g" "review/$label.plist" > "$pl"
   plutil -lint "$pl"
   launchctl bootstrap "$domain" "$pl"
+  launchctl kickstart "$domain/$label"
   launchctl print "$domain/$label"
 done
 ```
 
-Both jobs start at login and reattach on exit. Intake validates receipts before moving them. A busy reviewer processes the next pending file when the current review ends. The installed source snapshot is an input to the reviewer. Keep only the listed source files there. The worker never reads the private Runs folder. No model output is executed. If a failed review leaves a receipt in Failed, inspect it and any matching temporary output before retrying. To retry a known valid failed receipt, move any matching temporary output out of Failed and move the receipt back into Inbox.
+Both jobs start at login and reattach on exit. Intake validates receipts before moving them. A busy reviewer processes the next pending file when the current review ends. A local review appears first as `Reviewed/<id>.local.md`. A separate online review has a 45-second timeout. If the CLI fails or times out the local report remains available. The installed source snapshot is an input to the reviewer. Keep only the listed source files there. The worker never reads the private Runs folder. No model output is executed. If a failed review leaves a receipt in Failed, inspect it and any matching temporary output before retrying. To retry a known valid failed receipt, move any matching temporary output out of Failed and move the receipt back into Inbox.
 
 To stop background review and prevent restart at login, move the two user job definitions out of LaunchAgents. This leaves all previous recordings and queued receipts in place. Use Private mode in Dive to stop recording for the current launch.
 

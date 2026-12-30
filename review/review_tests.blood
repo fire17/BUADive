@@ -21,3 +21,9 @@ test "accept a time ordered verification failure and refuse free text in all fie
         assert validate("$header$bad").is_none()
     }
 }
+
+test "verification failures produce an immediate review even without Codex" {
+    let .Some(e)=validate("failures=1 prompts=0 slow=0 max_ms=20 tool=quit_app\n20 action quit_app none\n4025 failed quit_app verification_failed\n") else {assert false;return}
+    let report=local_review(e)
+    assert report.contains("could not be verified") && report.contains("4025 failed") && !report.contains("three seconds or more")
+}
