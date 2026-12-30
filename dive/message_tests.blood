@@ -1,0 +1,59 @@
+namespace dive
+
+test "single explicit send, draft only and changed chat stay separate" {
+    provide {std.sys.Host} {
+        let s=begin("")?
+        s.dest=MacState{name:"WhatsApp",pid:91}
+        assert diagnostic_tool("ui_ready")=="ui_verify" && review_tool("ui_ready")=="ui_verify"
+        assert diagnostic_tool("open_app")=="open_app"
+        let .Some(c)=contact_phrase("Send Dana saying Hi!") else {assert false;return}
+        assert c.send_requested
+        contact_begin(mut s,c)
+        s.contact.pid=91
+        contact_result(mut s,["Dana"])
+        contact_receipt(mut s,"ui_select","OK · Selection requested")
+        contact_receipt(mut s,"ui_verify","OK · Conversation verified")
+        assert s.contact.step=="ui_compose" && s.contact.text=="Hi!"
+        contact_receipt(mut s,"ui_compose","OK · Text verified")
+        assert s.contact.step=="ui_send"
+        contact_receipt(mut s,"ui_send","Pending · Send pressed, verify composer")
+        assert s.contact.submitted && s.contact.step=="ui_sent"
+        contact_receipt(mut s,"ui_send","Pending · Send pressed, verify composer")
+        assert s.contact.step=="ui_sent"
+        contact_begin(mut s,c)
+        s.contact.pid=91
+        contact_result(mut s,["Dana Cohen"])
+        assert s.contact.step=="choose"
+        contact_begin(mut s,Contact{name:"Dana",pid:91})
+        contact_ready(mut s)
+        assert contact_reply(mut s,"draft only ניסיון.")
+        assert s.contact.stage_only && !s.contact.send_requested
+        contact_receipt(mut s,"ui_compose","OK · Text verified")
+        assert s.contact.step=="ui_ready"
+        contact_receipt(mut s,"ui_ready","OK · Draft and button verified")
+        assert s.job.status=="Complete" && s.contact.text.is_empty()
+        assert contact_reply(mut s,"send") && s.job.status=="Complete"
+        contact_begin(mut s,Contact{name:"Dana",pid:91})
+        contact_ready(mut s)
+        assert contact_reply(mut s,"תשלח לה הודעה שלום")
+        assert s.contact.text=="שלום" && s.contact.step=="ui_compose"
+        contact_receipt(mut s,"ui_compose","OK · Unexpected")
+        assert s.job.status=="Stopped"
+        for row in s.log {assert row.event!="Needs approval" && row.event!="Review message"}
+    }
+}
+
+test "one Hebrew speech final can request sending but cannot move between chats" {
+    let mic=Listening{open:true}
+    let words=""
+    let final="שלח לו הניסיון."
+    assert speech_input(mut mic,utterance("a","שלח לו",false),mut words,11,"chat/1")==""
+    assert speech_input(mut mic,utterance("a",final,true),mut words,12,"chat/1")==final
+    assert speech_input(mut mic,utterance("a",final,true),mut words,13,"chat/1")==""
+    assert speech_input(mut mic,utterance("b","שלח לו",false),mut words,14,"chat/1")==""
+    assert speech_input(mut mic,utterance("b",final,true),mut words,15,"chat/2")==""
+    assert safe_batch(["open Clock",final.clone()])==["open Clock"]
+    assert safe_batch([final,"Cancel"])==["Cancel"]
+    assert !describe_display("צלם מסך") && describe_display("מה יש על המסך?")
+    assert !describe_display("see screen") && describe_display("What is on my screen?")
+}

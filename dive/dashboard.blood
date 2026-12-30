@@ -153,10 +153,8 @@ fn dashboard(mut sh: Shell,s: Session,draft: Binding) needs { Mac, UI, IO } {
     button(mut sh,v,185.0,157.0,84.0,36.0,"pause",if s.job.paused { "Resume" } else { "Pause" },CLOUD,INK)
     button(mut sh,v,276.0,157.0,88.0,36.0,"stop","■  Stop",0xffeeee,RED)
     bold(v,26.0,208.0,338.0,if !s.words.is_empty() { s.words.clone() } else { s.notice.clone() },13.0,if s.job.status=="Rejected" || s.job.status=="Stopped" { RED } else { TEAL })
-    if s.job.status=="Observe" {
-        button(mut sh,v,26.0,235.0,338.0,31.0,"share","Review labels before sending",0xffe8ca,0x874500)
-    } else if review {
-        button(mut sh,v,26.0,235.0,338.0,31.0,"approve","Review action",0xffe8ca,0x874500)
+    if review {
+        button(mut sh,v,26.0,235.0,338.0,31.0,"approve","Allow this action",0xffe8ca,0x874500)
     } else {
         txt(v,26.0,237.0,338.0,if s.binding.provider=="Local" { "Local rules   ·   no network" } else { "Known app names open locally. Other tasks use the model." },12.0,SUB)
     }

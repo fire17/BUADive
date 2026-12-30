@@ -1,6 +1,8 @@
 namespace dive
 
 extern service Alert {
+    @objc("setPrompt:") fn prompt(o:Obj,text:Obj)
+    @objc("setMessage:") fn message(o:Obj,text:Obj)
     @objc("setCanChooseDirectories:") fn dirs(o:Obj,flag:bool)
     @objc("setCanChooseFiles:") fn files(o:Obj,flag:bool)
     @objc_class("NSOpenPanel") fn panels() -> Obj
@@ -67,11 +69,11 @@ fn act(mut sh: Shell,mut s: Session,mut draft: Binding,id: str) needs { Desk,IO,
         let chooser=Alert.panel(Alert.panels())
         Alert.dirs(chooser,true)
         Alert.files(chooser,false)
+        Alert.prompt(chooser,ns("Start project"))
+        Alert.message(chooser,ns("Choose where to create the house project. Sculta renders locally, the model reviews generated artwork and music plays during the demo."))
         if Alert.modal(chooser)==1 && Alert.chosen(chooser) is .Some(url) {
             let path=unpack(Alert.path(url))
-            if confirm("Create a new house project?","The selected model will review the new artwork. Sculta will render locally. This writes a new folder and plays a quiet original instrumental.","Start") {
-                let _=try { show_start(mut s,"$path/Dive-${now()}")?;true } catch { _=>{ s.notice="Cannot create the project folder";false } }
-            }
+            let _=try { show_start(mut s,"$path/Dive-${now()}")?;true } catch { _=>{ s.notice="Cannot create the project folder";false } }
         }
         return
     }
@@ -105,24 +107,13 @@ fn act(mut sh: Shell,mut s: Session,mut draft: Binding,id: str) needs { Desk,IO,
         s.job.paused=!s.job.paused
         log(mut s,0,if s.job.paused { "Paused" } else { "Resumed" },"Tool dispatch",0)
     }
-    if id=="share" && s.job.status=="Observe" && !s.job.paused {
-        let labels=s.xo.peek("view.last") ?? ""
-        if !can_continue(s.binding,s.job,labels) { cancel(mut s,"Observation expired"); return }
-        let body=observation(s.job,s.dest,labels)
-        if confirm("Send this context to ${s.binding.provider} / ${s.binding.model}?","$body\n\nRoutine steps run directly. Sensitive actions are reviewed separately.","Send once") {
-            propose_again(mut s,labels)?
-        } else { cancel(mut s,"Kept local") }
-        return
-    }
     if id=="approve" && s.job.status=="Review" && !s.job.paused && s.job.at<s.job.plan.steps.len() {
         let a=s.job.plan.steps[s.job.at].clone()
-        let who=review_target(a,s.dest)
-        if confirm("Allow ${a.tool} on your Mac?","${a.arg}\n\n$who\nProposed by ${s.job.origin}. This approves only step ${s.job.at+1}.","Allow once") {
-            log(mut s,2,"Approved",a.tool,0)
-            s.job.approved=true
-            s.job.status="Running"
-            s.job.due=now()
-        } else { cancel(mut s,"Declined") }
+        log(mut s,2,"Approved",a.tool,0)
+        s.job.approved=true
+        s.job.status="Running"
+        s.job.due=now()
+        return
     }
     for i in 0..9u64 {
         if id=="provider$i" {

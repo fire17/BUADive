@@ -125,10 +125,11 @@ test "tile thresholds stay faithful to upstream on both sides of the boundary" {
     assert !settled(Delta {edge:11405})
 }
 
-test "only a last AX inspection may continue within the approved context" {
+test "only a final AX inspection may continue in the same task" {
     let b=Binding {target:"Mac",provider:"RealTalk",model:REALTIME}
     let j=Agenda {target:"Mac",origin:REALTIME,plan:route("open Calculator; read"),at:2,goal:"Click seven",status:"Observe"}
-    let text="21 controls · buttons  Seven  Eight"
+    let sample:Vec<AxControl>=[AxControl{role:"AXButton",label:"Seven",id:"7"},AxControl{role:"AXButton",label:"Eight",id:"8"}]
+    let text=std.json.encode(sample)
     assert can_continue(b,j,text)
     assert !can_continue(b,j,"Blocked · no focused window")
     assert !can_continue(Binding {},j,text)

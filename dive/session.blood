@@ -280,7 +280,7 @@ fn plan_request(mut s: Session,task: str) needs { IO, Mac, UI, std.sys.Clock, st
     log(mut s,1,"Connecting",s.binding.model,0)
 }
 
-fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { love.Error } {
+fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock, std.sys.Fs } fails { love.Error } {
     if s.job.status == "Planning" && s.planner.len() == 1 {
         let phase = s.planner[0].phase
         let result = poll_answer(mut s.planner[0],s.binding)
@@ -354,7 +354,7 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
     }
     let draft=s.dest.name=="TextEdit" && !s.dest.fresh_title.is_empty() && requested_app(s.job.goal,"TextEdit") && a.tool=="type_text" && s.job.at>0 &&
         s.job.plan.steps[s.job.at-1].tool=="new_document" && (s.job.goal.ends_with(a.arg) || s.job.goal.contains(q(a.arg)))
-    if s.binding.target == "Mac" && !(s.job.literal && gesture_allowed(a)) && !draft && !s.job.approved && needs_review(a,s.job.goal) {
+    if s.binding.target == "Mac" && !direct_input(s.job,s.dest,a) && !draft && !s.job.approved && needs_review(a,s.job.goal) {
         s.job.status = "Review"
         s.notice = "Review ${a.tool} · ${a.arg}"
         log(mut s,2,"Needs approval","${a.tool}   ${a.arg}",0)
@@ -362,7 +362,10 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
     }
     let start = now()
     let before = s.world.clone()
-    let actual=if a.tool=="ui_tab" && !s.job.resolved_tab.is_empty() {action("ui_tab",s.job.resolved_tab)} else {a.clone()}
+    // Never feed the free-form inspect_ui scan to a model. The structured
+    // walker excludes history and rows and the request filter runs locally.
+    let follow=s.binding.target=="Mac" && (a.tool=="inspect_ui" || a.tool=="ui_map") && s.job.origin!="Local" && s.binding.provider!="Local"
+    let actual=if follow {action("ui_map","")} else if a.tool=="ui_tab" && !s.job.resolved_tab.is_empty() {action("ui_tab",s.job.resolved_tab)} else {a.clone()}
     let value = if s.binding.target == "Studio" { perform(mut s.world,a) } else { os_action(mut s.dest,actual) }
     if s.binding.target=="Mac" && s.job.literal && a.tool=="ui_search" {
         value=apply_search(s.dest,a.arg,value)
@@ -421,15 +424,14 @@ fn advance(mut s: Session) needs { IO, Mac, UI, Desk, std.sys.Clock } fails { lo
             else if a.tool=="open_app" || a.tool=="open_installed" || a.tool=="open_folder" || a.tool=="open_url" {"Opened ${s.dest.name}"}
             else {value.clone()}
     }
-    if s.binding.target=="Mac" && (a.tool=="inspect_ui" || a.tool=="ui_map") && s.job.origin!="Local" && s.binding.provider!="Local" {
+    if follow {
         if !can_continue(s.binding,s.job,observed) {
             fail_job(mut s,"Partial · inspection limit reached")
             return
         }
         s.job.status="Observe"
         s.job.inspected_pid=s.dest.pid
-        s.notice="Review button labels for the next turn"
-        log(mut s,2,"Share review","Awaiting consent · labels kept local",0)
+        propose_again(mut s,observed)?
         return
     }
     let wait = if a.tool == "wait" { std.text.parse_u64(a.arg) ?? 0 } else { s.policy.delay[class_of(a)] }

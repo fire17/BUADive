@@ -47,16 +47,21 @@ fn shortcut(text:str) -> Option<Action> {
     if desktop(a) && (a.tool=="open_app" || a.tool=="open_folder" || (a.tool=="open_url" && explicit_whatsapp_web(text))) { return .Some(a) }
     .None
 }
-fn capture_display(mut s:Session) needs {Mac,UI,IO,std.sys.Fs,std.sys.Clock} fails {love.Error} {
+fn describe_display(text:str)->bool {
+    let key=phrase_key(text)
+    key=="what's on my screen" || key=="what is on my screen" || key=="read screen" ||
+    key=="מה על המסך" || key=="מה יש על המסך"
+}
+fn capture_display(mut s:Session,describe:bool) needs {Mac,UI,IO,std.sys.Fs,std.sys.Clock} fails {love.Error} {
     if active(s.job) || s.show.busy { s.notice="Cancel current work first";s.tick+=1;return }
     if !live_provider(s.binding) { s.notice="Try “Use direct” first";s.tick+=1;return }
     close_worker(mut s.show.music)
     close_worker(mut s.planner)
-    s.show=Show {start:now(),since:now(),provider:s.binding.provider.clone(),model:s.binding.model.clone(),busy:true}
+    s.show=Show {describe:describe,start:now(),since:now(),provider:s.binding.provider.clone(),model:s.binding.model.clone(),busy:true}
     s.run+=1
     s.job=Agenda {status:"Live",origin:s.show.model.clone()}
     s.tab=4
-    show_log(mut s,0,"Reading main display","Local preview only")?
+    show_log(mut s,0,"Reading main display",if describe {"Sending one frame to the selected model"} else {"Local preview only"})?
     program(mut s,"screencapture",["-x","-D","1","-t","png","${s.dir}/window-${s.run}.png"],20)?
 }
 
@@ -176,7 +181,7 @@ fn dispatch_input(mut sh:Shell,mut s:Session,mut draft:Binding,raw:str,spoken:bo
         return
     }
     if id=="share" {
-        if s.job.status=="Observe" && !s.job.paused { let labels=s.xo.peek("view.last") ?? ""; propose_again(mut s,labels)? }
+        // Ignore legacy replies without interrupting a new task.
         return
     }
     if s.show.busy { s.notice="Use “Cancel” to stop this project";return }
@@ -213,7 +218,7 @@ fn dispatch_input(mut sh:Shell,mut s:Session,mut draft:Binding,raw:str,spoken:bo
         let _=try { show_start(mut s,folder)?;true } catch { _=>{ s.notice="Cannot create project in Downloads";false } }
         return
     }
-    if id=="see" { UI.set(sh.input,ns(ORIGINAL_TASK));capture_display(mut s)?;return }
+    if id=="see" { UI.set(sh.input,ns(ORIGINAL_TASK));capture_display(mut s,describe_display(text))?;return }
     if id=="pdf" || id=="sculta" || id=="folder" {
         if s.show.folder.is_empty() && s.last_project.is_empty() { s.notice="Try “Start demo” to make a project" }
         else { act(mut sh,mut s,mut draft,id)? }

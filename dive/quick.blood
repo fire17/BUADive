@@ -18,6 +18,36 @@ fn tab_request(text:str,bound:bool)->str {
     }
     ""
 }
+// The named button is the complete object of an explicit command.
+// Never infer a click from an isolated label or a model suggestion.
+fn literal_control(text:str) -> Option<Action> {
+    let plain=text.trim()
+    for prefix in ["please ","can you ","could you ","בבקשה ","אנא "] {
+        if std.text.ascii_lower_str(plain).starts_with(prefix) {plain=plain[prefix.len..plain.len].trim()}
+    }
+    let key=phrase_key(plain)
+    if key=="press tab" || key=="key tab" || key=="לחץ על טאב" || key=="תלחץ על טאב" {return .Some(action("key","tab"))}
+    for prefix in ["click on ","click ","press ","לחץ על ","תלחץ על ","לחץ ","תלחץ "] {
+        if !key.starts_with(prefix) {continue}
+        let label=plain[prefix.len..key.len].trim()
+        let low=std.text.ascii_lower_str(label)
+        if low.ends_with(" button") {
+            label=label[0..label.len-7].trim()
+            if low.starts_with("the ") && label.len>4 {label=label[4..label.len].trim()}
+        } else {
+            for head in ["כפתור ","הכפתור "] {
+                if low.starts_with(head) {label=label[head.len..label.len].trim();break}
+            }
+        }
+        low=std.text.ascii_lower_str(label)
+        if !ax_plain(label,200) || low=="enter" || low=="return" || low=="אנטר" || low=="tab" || ax_protected(label,"") {return .None}
+        for part in [";"," then "," and "," ואז "," ושלח "," ותשלח ","submit","delete","erase","purchase","buy","pay","post","publish","share","allow","approve","sign out","restart","shut down","מחיק","מחק","אשר","פרסם","שתף","שלם","רכוש"] {
+            if low.contains(part) {return .None}
+        }
+        return .Some(action("ui_press",label))
+    }
+    .None
+}
 fn quick_plan(goal:str,last:str) -> Plan {
     let empty=Plan{steps:[]}
     let p=Plan{steps:[]}
@@ -25,7 +55,7 @@ fn quick_plan(goal:str,last:str) -> Plan {
     if text.is_empty() || text.len>1600 {return empty}
     let low=std.text.ascii_lower_str(text)
     let name=last.clone()
-    for separator in [" and then "," then "," and "," ואז "," ותחשב "," וחשב "," ותכתוב "," וכתוב "," ותקליד "," וחפש "," ותחפש "," וגלול ", " ותעבור ", " ועבור ", "; "] {
+    for separator in [" and then "," then "," and "," ואז "," ותחשב "," וחשב "," ותכתוב "," וכתוב "," ותקליד "," וחפש "," ותחפש "," וגלול ", " ותעבור ", " ועבור ", " ולחץ ", " ותלחץ ", "; "] {
         let i=low.find(separator) ?? continue
         let first=command(text[0..i])
         if first.tool!="open_app" && first.tool!="open_folder" {
@@ -47,6 +77,8 @@ fn quick_plan(goal:str,last:str) -> Plan {
         key=="list_apps" || key=="inspect" || key=="observe" || a.tool=="list_files" ||
         (a.tool=="open_url" && p.steps.len()==0 && text.contains("https://")) {
         p.steps.push(a.clone())
+    } else if !name.is_empty() && name!="WhatsApp" && literal_control(text) is .Some(control) {
+        p.steps.push(control.clone())
     } else if !tab_request(text,p.steps.len()>0).is_empty() {
         let label=tab_request(text,p.steps.len()>0)
         p.steps.push(action("ui_tab",label))
@@ -72,8 +104,12 @@ fn quick_plan(goal:str,last:str) -> Plan {
                     if p.steps.len()==0 || name=="WhatsApp" {return empty}
                     p.steps.push(action("ui_search",val))
                 } else {
-                    if name!="TextEdit" || p.steps.len()==0 {return empty}
-                    p.steps.push(action("new_document",""))
+                    if p.steps.len()>0 {
+                        if name!="TextEdit" {return empty}
+                        p.steps.push(action("new_document",""))
+                    } else if name=="WhatsApp" || (prefix!="type " && prefix!="הקלד " && prefix!="תקליד ") {
+                        return empty
+                    }
                     p.steps.push(action("type_text",val))
                 }
                 found=true
@@ -114,4 +150,24 @@ test "literal desktop tasks keep case and bind compound actions to the requested
     assert !has_work(route("wait 10;done"))
     assert !desktop(action("calculate",""))
     assert !desktop(action("calculate","5*6; click Send"))
+}
+
+test "explicit local input runs once on a bound target without an approval prompt" {
+    let clock=MacState{name:"Clock",pid:42}
+    let p=quick_plan("Open Clock then click Start.","")
+    assert p.steps.len()==2 && p.steps[1]==action("ui_press","Start")
+    assert quick_plan("תלחץ על התחל.","Clock").steps==[action("ui_press","התחל")]
+    assert quick_plan("Click the Start button","Clock").steps==[action("ui_press","Start")]
+    assert quick_plan("Press Tab","Clock").steps==[action("key","tab")]
+    assert quick_plan("Type Hello!","Notes").steps==[action("type_text","Hello!")]
+    assert quick_plan("Type Hello!","").steps.len()==0
+    for task in ["Press Return","Click Send","Click Delete","Click Start then click Send","Don't click Start"] {
+        assert quick_plan(task,"Clock").steps.len()==0
+    }
+    let job=Agenda{literal:true,origin:"Local",plan:p.clone()}
+    assert direct_input(job,clock,p.steps[1])
+    assert !direct_input(job,MacState{},p.steps[1])
+    assert !direct_input(job,MacState{name:"WhatsApp",pid:3},p.steps[1])
+    job.literal=false
+    assert !direct_input(job,clock,p.steps[1])
 }

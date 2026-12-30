@@ -140,7 +140,7 @@ fn speech_permission(text:str)->bool {
 fn speech_context(s:Session)->str {
     if s.job.paused {return ""}
     let kind=if s.job.status=="Review" && !s.job.approved {"review"}
-        else if s.job.status=="Observe" {"labels"}
+        else if s.job.status=="Contact" && s.contact.step=="found" {"chat"}
         else if s.job.status=="Contact" && s.contact.step=="preview" && !s.contact.submitted {"message"}
         else if s.show.step==21 && s.show.busy && !s.show.hold {"frame"}
         else {""}
@@ -171,6 +171,16 @@ fn speech_input(mut ear:Listening,row:std.json.Value,mut words:str,at:u64,contex
         return ""
     }
     if ear.latest.is_empty() {ear.hold_until=0;ear.review_token=""}
+    // Bind spoken pronouns to the chat present at speech onset. Never
+    // apply a delayed final to a replacement conversation.
+    if addressed_message(phrase_key(text)) {
+        if !context.starts_with("chat/") && !context.starts_with("message/") {return ""}
+        if !prior.is_empty() && (prior!=id || token!=context) {return ""}
+        if ear.spent.len()>=512 {return ""}
+        ear.spent.push(id.clone())
+        return text.clone()
+    }
+    if intent(text)=="share" && !context.starts_with("labels/") {return ""}
     if text.is_empty() || !speech_permission(text) {return text.clone()}
     if id!=prior || token.is_empty() || token!=context || ear.spent.len()>=512 {
         words="Repeat the confirmation or type it"
@@ -349,7 +359,7 @@ fn safe_batch(phrases:Vec<str>) -> Vec<str> {
         if key=="stop" { return [phrase.clone()] }
         if key=="cancel" { cancel_phrase=phrase.clone() }
         if !correction.is_empty() {out=[]}
-        let permission=speech_permission(phrase)
+        let permission=speech_permission(phrase) || addressed_message(phrase_key(phrase))
         if !permission || phrases.len()==1 { out.push(phrase.clone()) }
     }
     if !cancel_phrase.is_empty() { return [cancel_phrase.clone()] }

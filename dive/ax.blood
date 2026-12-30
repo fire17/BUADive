@@ -99,6 +99,27 @@ fn ax_accessible(item:Obj,field:bool) -> str needs {Desk,Mac} {
     ax_clean(name)
 }
 
+// Many native buttons have a short visual title and a different spoken
+// description. Count the control once and re-read both before pressing.
+fn button_matches(title:str,description:str,id:str,query:str)->bool {
+    if ax_protected(title,id) || ax_protected(description,id) {return false}
+    let key=std.text.ascii_lower_str(query)
+    if key.is_empty() {return false}
+    if std.text.ascii_lower_str(title)==key || std.text.ascii_lower_str(button_name(title))==key {return true}
+    if title.len>4 || !ax_plain(description,65) {return false}
+    for i in 0..title.len {
+        let ch=title.byte(i)
+        if (ch>=65 && ch<=90) || (ch>=97 && ch<=122) {return false}
+    }
+    std.text.ascii_lower_str(description)==key
+}
+test "spoken and visual button names resolve once and reject protected descriptions" {
+    assert button_matches("7","seven","","Seven")
+    assert button_matches("7","seven","","7")
+    assert !button_matches("7","seven","","seve")
+    assert !button_matches("→","Send","","→")
+    assert !button_matches("Delete account","OK","","OK")
+}
 fn ax_meta(items:Obj,index:u64) -> str needs {Desk,Mac} {
     let value=Desk.at(items,index)
     if Desk.typeOf(value)==Desk.stringId() { unpack(value) } else { "" }
@@ -167,10 +188,10 @@ fn ax_inspect(mut s:AxQuery,item:Obj,role:str,sub:str,id:str) needs {Desk,Mac,UI
             ax_pick(mut s.editor,item,role,title)
         }
     } else if button {
-        if s.tool=="ui_press" && (title==s.query || id==s.query) && !ax_protected(title,id) {
+        if s.tool=="ui_press" && button_matches(title,ax_clean(ax_text(item,"AXDescription")),id,s.query) {
             ax_pick(mut s.choice,item,role,title)
         }
-        if s.tool=="ui_send" && ax_send_title(title,id) && (!s.whatsapp || id.starts_with("ChatBar_")) &&
+        if (s.tool=="ui_send" || s.tool=="ui_ready") && ax_send_title(title,id) && (!s.whatsapp || id.starts_with("ChatBar_")) &&
            !std.text.ascii_lower_str(id).contains("voice") && !std.text.ascii_lower_str(id).contains("record") {
             ax_pick(mut s.send,item,role,title)
         }
@@ -225,7 +246,7 @@ fn ax_walk(mut s:AxQuery,item:Obj,depth:u64,list:bool,toolbar:bool) needs {Desk,
     }
     if (s.tool=="ui_search" || s.tool=="ui_tab") && role=="AXWebArea" {return}
     let rows=ax_results_container(role,id)
-    let query=s.tool=="ui_matches" || s.tool=="ui_select" || s.tool=="ui_verify" || s.tool=="ui_compose" || s.tool=="ui_send" || s.tool=="ui_sent"
+    let query=s.tool=="ui_matches" || s.tool=="ui_select" || s.tool=="ui_verify" || s.tool=="ui_compose" || s.tool=="ui_send" || s.tool=="ui_ready" || s.tool=="ui_sent"
     if rows && (!query || (s.whatsapp && !ax_result_list(id) && !list)) { return }
     if rows && ax_result_list(id) { s.listed=true }
     if list && !rows && (role=="AXButton" || role=="AXRow" || role=="AXCell" || role=="AXGroup" || role=="AXStaticText") {
@@ -254,13 +275,35 @@ fn ax_walk(mut s:AxQuery,item:Obj,depth:u64,list:bool,toolbar:bool) needs {Desk,
 // Read only the specifically located editor, never the value of a row,
 // its preview, a secure field or a neighbouring text control. A failed or
 // oversized read is distinct from an empty field.
-fn ax_value(item:Obj) -> Option<str> needs {Desk,Mac,UI} {
-    let .Some(raw)=attr(item,"AXValue") else { return .None }
-    defer Desk.release(raw)
-    if Desk.typeOf(raw)!=Desk.stringId() || UI.bytes(raw,4)>4096 { return .None }
-    let text=unpack(raw)
-    if text.len!=UI.bytes(raw,4) { return .None }
+fn ax_string(raw:Obj) -> Option<str> needs {Desk,Mac,UI} {
+    let v=if Desk.typeOf(raw)==Desk.attributedId() {Desk.attributedText(raw)} else {raw}
+    if Desk.typeOf(v)!=Desk.stringId() || UI.bytes(v,4)>4096 { return .None }
+    let text=unpack(v)
+    if text.len!=UI.bytes(v,4) { return .None }
     .Some(text)
+}
+// Some Catalyst text views omit AXValue when empty. A character count
+// of zero is affirmative evidence. Otherwise read the entire UTF-16 range.
+fn ax_value(item:Obj) -> Option<str> needs {Desk,Mac,UI} {
+    if attr(item,"AXValue") is .Some(raw) {
+        defer Desk.release(raw)
+        return ax_string(raw)
+    }
+    let .Some(count)=attr(item,"AXNumberOfCharacters") else {return .None}
+    defer Desk.release(count)
+    if Desk.typeOf(count)!=Desk.numberId() {return .None}
+    let n=Desk.integer(count)
+    if n==0 {return .Some("")}
+    if n<0 || n>4096 {return .None}
+    let span=TextSpan{count:n}
+    let .Some(range)=Desk.spanValue(4,mut span) else {return .None}
+    defer Desk.release(range)
+    let raw=0u64
+    if Desk.parameter(item,ns("AXStringForRange"),range,mut raw)!=0 || raw==0 {return .None}
+    let v=Obj{raw}
+    defer Desk.release(v)
+    if Desk.typeOf(v)!=Desk.stringId() || Desk.length(v)!=n.to_u64() {return .None}
+    ax_string(v)
 }
 fn ax_same(root:Obj,key:str,item:Obj) -> bool needs {Desk,Mac} {
     let .Some(focused)=attr(root,key) else { return false }
@@ -294,6 +337,8 @@ fn ax_enter(root:Obj,win:Obj,item:Obj,pid:i32,text:str) -> str needs {Desk,Mac,U
     defer Desk.release(down)
     let .Some(up)=Desk.key(0,0,false) else { return "Blocked · Input unavailable" }
     defer Desk.release(up)
+    Desk.flags(down,0)
+    Desk.flags(up,0)
     Desk.unicode(down,n,chars)
     Desk.unicode(up,n,chars)
     if ax_value(item)!=.Some("") || !ax_same(root,"AXFocusedWindow",win) || !ax_same(root,"AXFocusedUIElement",item) {
@@ -301,21 +346,35 @@ fn ax_enter(root:Obj,win:Obj,item:Obj,pid:i32,text:str) -> str needs {Desk,Mac,U
     }
     Desk.post(pid,down)
     Desk.post(pid,up)
-    for i in 0..4u64 {
+    for i in 0..16u64 {
         std.sys.Clock.sleep(std.time.millis(8))
         if ax_value(item)==.Some(text.clone()) { return "OK · Text verified" }
     }
     "Blocked · Text entry unconfirmed, inspect the field"
 }
 fn ax_write(root:Obj,win:Obj,item:Obj,pid:i32,text:str,search:bool) -> str needs {Desk,Mac,UI,std.sys.Clock} {
-    let .Some(before)=ax_value(item) else { return "Blocked · Cannot read the field safely" }
+    if !search && !ax_same(root,"AXFocusedUIElement",item) {
+        let _=ax_mark(item,"AXFocused")
+        std.sys.Clock.sleep(std.time.millis(24))
+    }
+    let .Some(before)=ax_value(item) else {
+        let code=0u64
+        let status=Desk.copyAttr(item,ns("AXValue"),mut code)
+        if code!=0 {Desk.release(Obj{raw:code})}
+        let focus=ax_same(root,"AXFocusedUIElement",item)
+        return "Blocked · Cannot read the field safely ($status, focus $focus)"
+    }
     if text==before { return "OK · Text already verified" }
     if !search && !before.is_empty() { return "Blocked · Composer is not empty" }
+    if !ax_same(root,"AXFocusedWindow",win) {return "Blocked · Focused window changed"}
+    if !search && ax_text(item,"AXIdentifier")=="ChatBar_ComposerTextView" && ax_same(root,"AXFocusedUIElement",item) {
+        return ax_enter(root,win,item,pid,text)
+    }
     let result=Desk.set(item,ns("AXValue"),ns(text))
     if (result== -25205 || result== -25208) && before.is_empty() { return ax_enter(root,win,item,pid,text) }
     if result!=0 { return "Blocked · This field does not support direct entry" }
     if ax_value(item)==.Some(text.clone()) { return "OK · Text verified" }
-    "Pending · Waiting for the exact field value"
+    "Blocked · Text entry unconfirmed, inspect the field"
 }
 fn tab_active(item:Obj) -> bool needs {Desk,Mac} {
     let .Some(value)=attr(item,"AXValue") else {return false}
@@ -342,7 +401,7 @@ fn ax_effect(s:AxQuery,root:Obj,win:Obj,pid:i32,draft:str) -> str needs {Desk,Ma
         return std.json.encode(s.matches)
     }
     if !ax_same(root,"AXFocusedWindow",win) { return "Blocked · Focused window changed" }
-    if s.tool=="ui_verify" || s.tool=="ui_send" || s.tool=="ui_sent" || s.tool=="ui_compose" {
+    if s.tool=="ui_verify" || s.tool=="ui_send" || s.tool=="ui_ready" || s.tool=="ui_sent" || s.tool=="ui_compose" {
         let problem=ax_title_ok(s)
         if !problem.is_empty() {
             if s.tool=="ui_send" { return "Blocked · Check the recipient again" }
@@ -350,7 +409,7 @@ fn ax_effect(s:AxQuery,root:Obj,win:Obj,pid:i32,draft:str) -> str needs {Desk,Ma
         }
         if s.tool=="ui_verify" { return "OK · Conversation verified" }
     }
-    if s.tool=="ui_check" || s.tool=="ui_draft" || s.tool=="ui_compose" || s.tool=="ui_send" || s.tool=="ui_sent" {
+    if s.tool=="ui_check" || s.tool=="ui_draft" || s.tool=="ui_compose" || s.tool=="ui_send" || s.tool=="ui_ready" || s.tool=="ui_sent" {
         if s.editor.hits>1 { return "Blocked · Ambiguous composer" }
         let .Some(editor)=s.editor.item else {
             if s.tool=="ui_send" { return "Blocked · Missing composer" }
@@ -376,6 +435,8 @@ fn ax_effect(s:AxQuery,root:Obj,win:Obj,pid:i32,draft:str) -> str needs {Desk,Ma
         if ax_result_name(header)!=s.query || ax_value(editor)!=.Some(draft.clone()) || !ax_same(root,"AXFocusedWindow",win) {
             return "Blocked · Destination or draft changed"
         }
+        if s.tool=="ui_ready" {return "OK · Draft and button verified"}
+        if s.tool!="ui_send" {return "Blocked · Unknown draft action"}
         if Desk.press(button,ns("AXPress"))!=0 { return "Blocked · Send unconfirmed, do not retry" }
         return "Pending · Send pressed, verify composer"
     }
@@ -417,6 +478,9 @@ fn ax_effect(s:AxQuery,root:Obj,win:Obj,pid:i32,draft:str) -> str needs {Desk,Ma
         return "Blocked · Cannot select the result"
     }
     if s.tool=="ui_press" {
+        if ax_accessible(item,false)!=s.choice.name || !button_matches(s.choice.name,ax_clean(ax_text(item,"AXDescription")),ax_text(item,"AXIdentifier"),s.query) {
+            return "Blocked · Button changed"
+        }
         if Desk.press(item,ns("AXPress"))==0 { return "OK · Button pressed" }
         return "Blocked · Button unavailable"
     }
@@ -438,12 +502,12 @@ fn ax_effect(s:AxQuery,root:Obj,win:Obj,pid:i32,draft:str) -> str needs {Desk,Ma
 fn ax_dispatch(dest:MacState,a:Action) -> str needs {Desk,Mac,UI,IO,std.sys.Clock} {
     let target=ax_clean(a.arg)
     let draft=a.arg.clone()
-    if a.tool=="ui_compose" || a.tool=="ui_send" || a.tool=="ui_sent" {
+    if a.tool=="ui_compose" || a.tool=="ui_send" || a.tool=="ui_ready" || a.tool=="ui_sent" {
         let payload=std.json.decode<AxPost>(a.arg) ?? return "Blocked · Missing recipient and draft"
         target=ax_clean(payload.target)
         draft=payload.draft.clone()
     }
-    if a.tool=="ui_draft" || a.tool=="ui_check" || a.tool=="ui_compose" || a.tool=="ui_send" || a.tool=="ui_sent" {
+    if a.tool=="ui_draft" || a.tool=="ui_check" || a.tool=="ui_compose" || a.tool=="ui_send" || a.tool=="ui_ready" || a.tool=="ui_sent" {
         if !ax_plain(draft,2048) || draft.trim().is_empty() { return "Blocked · Invalid draft" }
     }
     if a.tool!="ui_map" && a.tool!="ui_draft" && a.tool!="ui_check" && !ax_plain(target,200) { return "Blocked · Invalid field or result" }
@@ -451,6 +515,13 @@ fn ax_dispatch(dest:MacState,a:Action) -> str needs {Desk,Mac,UI,IO,std.sys.Cloc
     if !Desk.trusted() { return MAC_BLOCK }
     let .Some(app)=running(dest.name) else { return "Blocked · Target is no longer running" }
     if dest.pid<=0 || Desk.pid(app)!=dest.pid { return "Blocked · Target changed" }
+    if a.tool=="ui_compose" && !Desk.activeApp(app) {
+        if !Desk.focus(app,0) {
+            let .Some(url)=Desk.bundleLocation(app) else {return "Blocked · Cannot focus the chat"}
+            if !Desk.openURL(workspace(),url) {return "Blocked · Cannot focus the chat"}
+        }
+        return "Pending · Activating the chat"
+    }
     let root=Desk.application(dest.pid)
     defer Desk.release(root)
     let _=Desk.limit(root,0.05)
@@ -470,7 +541,7 @@ fn ax_dispatch(dest:MacState,a:Action) -> str needs {Desk,Mac,UI,IO,std.sys.Cloc
     }
     let keys=Mac.auto(UI.create(IO.array()))
     for key in ["AXRole","AXSubrole","AXIdentifier","AXHidden","AXVisible","AXEnabled","AXSelected"] { IO.append(keys,ns(key)) }
-    let s=AxQuery {tool:a.tool.clone(),query:target.clone(),whatsapp:dest.name=="WhatsApp",keys,until:now()+480000}
+    let s=AxQuery {tool:a.tool.clone(),query:target.clone(),whatsapp:dest.name=="WhatsApp",keys,until:now()+(if dest.name=="WhatsApp" {850000u64} else {480000u64})}
     ax_walk(mut s,win,0,false,false)
     let result=ax_effect(s,root,win,dest.pid,draft)
     ax_drop(s.choice)

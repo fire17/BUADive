@@ -31,7 +31,7 @@ test "voice and buttons reach every example page" {
 fn examples_title(index:u64)->str {
     match index {
         1=>"Everyday tasks",2=>"Watch an app",3=>"Text and shortcuts",4=>"Draw and export",
-        5=>"Preview a message",6=>"Screen and games",7=>"Troubleshooting",8=>"Change model",_=>"TextEdit gestures"
+        5=>"Open a chat",6=>"Screen and games",7=>"Troubleshooting",8=>"Change model",_=>"TextEdit gestures"
     }
 }
 fn examples_tip(index:u64)->str {
@@ -40,7 +40,7 @@ fn examples_tip(index:u64)->str {
         3=>"Open a new document first.",
         9=>"Points from top left. Drag unselected text.",
         4=>"Run the demo first. Files go to Downloads.",
-        5=>"Replace Dana with a name. Drafts stay in Dive.",
+        5=>"Replace Dana. “Send her…” sends immediately.",
         6=>"Screen previews stay local until you share.",
         7=>"Show logs opens the local diagnostic files.",
         8=>"Use direct returns to the default connection.",

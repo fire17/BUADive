@@ -15,6 +15,7 @@ struct DiagnosticLine {
 const DIAGNOSTIC_LIMIT:u64=1048576
 
 fn diagnostic_tool(v:str) -> str {
+    if v=="ui_ready" {return "ui_verify"}
     match v {
         "close_window"|"quit_app"|"pointer_move"|"pointer_click"|"pointer_drag"|"shortcut"|"open_installed"|"open_app"|"open_url"|"open_folder"|"click"|"search"|"list_apps"|"list_files"|"new_document"|"calculate"|
         "inspect_ui"|"key"|"type_text"|"wait"|"scroll"|"done"|"draw"|"toggle"|"increment"|
@@ -56,9 +57,13 @@ fn diagnostic_reason(detail:str) -> str {
     if t.contains("contact") {return "contact_lookup"}
     if t.contains("composer") {return "composer"}
     if t.contains("draft") {return "draft_changed"}
-    if t.contains("conversation") || t.contains("header") || t.contains("recipient changed") {return "recipient_verification"}
+    if t.contains("conversation") || t.contains("header") || t.contains("recipient") {return "recipient_verification"}
     if t.contains("send unconfirmed") || t.contains("submission unconfirmed") {return "submission_unknown"}
-    if t.contains("scan") {return "accessibility_scan"}
+    // Both search and compose can fail before the first write. The tool
+    // identifies the field, while the reason distinguishes a failed read.
+    if t.contains("scan") || t.contains("cannot read the field") {return "accessibility_scan"}
+    if t.contains("does not support direct entry") {return "unsupported"}
+    if t.contains("send button") {return "button_unavailable"}
     if t.contains("partial") { return "partial" }
     if t.contains("verification failed") || t.contains("verify failed") || t.contains("could not verify") ||
         t.contains("unconfirmed") || t.contains("not verified") { return "verification_failed" }
@@ -183,7 +188,7 @@ fn diagnostic_row(mut d:Diagnostics,e:Entry) -> DiagnosticLine {
         let cut=e.detail.find("   ") ?? e.detail.len
         d.tool=diagnostic_tool(e.detail[0..cut].clone())
         d.proposed=if cut<e.detail.len { diagnostic_destination(d.tool,e.detail[cut+3..e.detail.len].clone()) } else { "" }
-    } else if event=="Approved" || event=="Voice approval" || event=="Frame approved" || event=="Observation shared" {
+    } else if event=="Approved" || event=="Voice approval" || event=="Frame approved" {
         phase="approved"
         if event=="Approved" && !diagnostic_tool(e.detail).is_empty() { d.tool=diagnostic_tool(e.detail) }
     } else if event=="Dispatch" {
@@ -219,7 +224,7 @@ fn diagnostic_row(mut d:Diagnostics,e:Entry) -> DiagnosticLine {
         phase=if e.detail.starts_with("Blocked") { "blocked" } else if event=="Cancelled" { "cancelled" } else { "failed" }
         err=diagnostic_reason(e.detail)
     } else if event=="Complete" || event=="Finished" || event=="Ready" { phase="complete" }
-    else if event=="Provider" || event=="Plan" || event=="Connecting" || event=="Warm session" { phase="planning" }
+    else if event=="Provider" || event=="Plan" || event=="Connecting" || event=="Warm session" || event=="Observation shared" { phase="planning" }
     if event.starts_with("Watch ") || event=="Steered" || (event=="Recovery" && e.stage==4) || e.planned_by=="Local" && (event=="Stopped" || event=="Plan" || event=="Dispatch" || event=="Complete" || event=="Validated" || event=="Proposed app" || event=="Proposed URL" || event=="macOS receipt" || d.route=="contact") {
         provider="Local"
         model="Rules"
@@ -387,6 +392,26 @@ test "diagnostics classify direct planner and Mac failures without exposing argu
         assert row.phase=="attempt" && row.tool==tool && row.event=="Dispatch"
         assert !std.json.encode(row).contains("PRIVATE")
     }
+}
+
+test "field read failures retain the tool and automatic observations are planning" {
+    let d=Diagnostics {}
+    let e=Entry{id:1,run:1,generation:1,stage:3,time_us:0,cost_us:0,event:"ui_compose",detail:"PRIVATE",
+        provider:"OpenAI",model:REALTIME,target:"Mac",world:World{},planned_by:"Local"}
+    assert diagnostic_row(mut d,e).phase=="attempt"
+    e.event="Stopped"
+    e.detail="Blocked · Cannot read the field safely"
+    let failure=diagnostic_row(mut d,e)
+    assert failure.tool=="ui_compose" && failure.phase=="blocked" && failure.error=="accessibility_scan"
+    assert diagnostic_reason("Blocked · This field does not support direct entry")=="unsupported"
+    assert diagnostic_reason("Blocked · No verified empty focused field")=="focus_failed"
+    assert diagnostic_reason("Blocked · Check the recipient again")=="recipient_verification"
+    assert diagnostic_reason("Blocked · Need one visible Send button")=="button_unavailable"
+    assert diagnostic_reason("Blocked · No Send button")=="button_unavailable"
+    e.event="Observation shared"
+    e.detail="PRIVATE"
+    let shared=diagnostic_row(mut d,e)
+    assert shared.phase=="planning" && !std.json.encode(shared).contains("PRIVATE")
 }
 
 test "local recovery is distinct from provider retries in private diagnostics" {

@@ -58,6 +58,7 @@ fn capture_begin(mut s:Session,voice:bool) needs {std.sys.Fs,std.sys.Clock,Mac,I
         since:now()-s.since,seen:s.seq,journal,page}
 }
 fn review_tool(value:str)->str {
+    if value=="ui_ready" {return "ui_verify"}
     if value=="planner" || value=="voice" || !diagnostic_tool(value).is_empty() {return value.clone()}
     "none"
 }

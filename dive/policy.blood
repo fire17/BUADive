@@ -45,6 +45,15 @@ fn wrong_destination(goal:str,p:Plan) -> bool {
     }
     false
 }
+// Only a complete locally parsed request can authorize the input. The
+// executor independently revalidates the process, field or named control.
+fn direct_input(j:Agenda,dest:MacState,a:Action) -> bool {
+    if !j.literal || j.origin!="Local" {return false}
+    if gesture_allowed(a) {return true}
+    if dest.name.is_empty() || dest.pid<=0 || dest.name=="WhatsApp" {return false}
+    if a.tool=="type_text" {return j.plan.steps.len()==1}
+    a.tool=="ui_press" || (a.tool=="key" && a.arg=="tab")
+}
 fn needs_review(a:Action,goal:str) -> bool {
     match a.tool {
         "open_app" | "open_installed" | "open_folder" | "inspect_ui" | "list_apps" | "list_files" |

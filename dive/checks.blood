@@ -232,7 +232,8 @@ fn feedback_check(dir: str) needs { Mac, UI, IO, std.sys.Clock, std.sys.Stdio, s
             assert p.steps[0]==action("open_app","Calculator")
             assert p.steps[p.steps.len()-1].tool=="inspect_ui"
             for a in p.steps { assert a.tool=="open_app" || a.tool=="wait" || a.tool=="inspect_ui" }
-            let obs="24 controls · buttons  Nine [9]  Seven [7]  One [1]  Plus [+]"
+            let sample:Vec<AxControl>=[AxControl{role:"AXButton",label:"Nine [9]",id:"nine"},AxControl{role:"AXButton",label:"Seven [7]",id:"seven"}]
+            let obs=std.json.encode(sample)
             report(mut s.xo,obs)?
             s.job.at=p.steps.len()
             s.job.status="Observe"

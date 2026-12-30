@@ -63,6 +63,8 @@ extern service Desk {
     fn press(obj: Obj, action: Obj) -> i32 = "AXUIElementPerformAction"
     fn release(o: Obj) = "CFRelease"
     fn typeOf(o: Obj) -> u64 = "CFGetTypeID"
+    fn attributedId()->u64 = "CFAttributedStringGetTypeID"
+    fn attributedText(o:Obj)->Obj = "CFAttributedStringGetString"
     fn stringId() -> u64 = "CFStringGetTypeID"
     fn arrayId() -> u64 = "CFArrayGetTypeID"
     fn key(source: u64, code: u16, down: bool) -> Option<Obj> = "CGEventCreateKeyboardEvent"
